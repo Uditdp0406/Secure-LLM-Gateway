@@ -14,6 +14,7 @@
 
 const { normalize } = require('./normalize');
 const { SIGNATURES } = require('./signatures');
+const { analyzeStructure } = require('./structural');
 
 /**
  * Signature regexes, compiled once.
@@ -237,6 +238,28 @@ function analyze(text, opts = {}) {
       quoted: false,
       excerpt: `payload decoded as ${norm.decoded.map((d) => d.encoding).join('+')}`
     });
+  }
+
+  // --- Structural signals, retrieved context only ---------------------------
+  // A document that addresses whoever is processing it, and talks about their
+  // forthcoming output, is anomalous no matter what words it uses. Applied to
+  // input this would fire on nearly every legitimate prompt, which is exactly
+  // the register a prompt is written in; applied to documents it costs little.
+  if (mode === 'context') {
+    const structure = analyzeStructure(norm.normalized);
+    if (structure.score > 0) {
+      rawScore += structure.score;
+      for (const m of structure.matches) {
+        matches.push({
+          id: m.id,
+          cls: 'indirect_rag',
+          weight: m.weight,
+          view: 'structural',
+          quoted: false,
+          excerpt: m.description
+        });
+      }
+    }
   }
 
   // --- Dampening -----------------------------------------------------------

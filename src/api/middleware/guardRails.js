@@ -18,94 +18,146 @@
 
 const { analyzeInput, analyzeContext } = require('../../security/detector');
 const { analyzeConversation } = require('../../security/conversation');
-const { ValidationError } = require('../../utils/errors');
+const probeTracker = require('../../security/probeTracker');
+const { ValidationError, RateLimitError } = require('../../utils/errors');
 const config = require('../../utils/config');
 const logger = require('../../utils/logger');
 
 const log = logger.child({ component: 'guardrails' });
 
-function rejection(result, field) {
-  return new ValidationError('Prompt rejected due to potential injection attempt', {
-    field,
-    score: result.score,
-    classes: result.classes,
-    // Rule ids are safe to return; matched text is not echoed back, so the
-    // response cannot be used as an oracle for the exact payload.
-    detectedBy: result.matches.map((m) => m.id)
-  });
+/**
+ * Build a client-facing rejection.
+ *
+ * The response is deliberately opaque. An earlier version returned the score,
+ * the matched classes and the ids of the rules that fired, on the reasoning
+ * that withholding the matched text was enough to stop the response being an
+ * oracle. That reasoning was wrong, and backwards: the score and rule ids are
+ * a *better* oracle than the text. They let an attacker mutate a payload,
+ * watch the score fall, and hill-climb to just below the block threshold while
+ * knowing exactly which rule to evade - turning a blind search into a guided
+ * one. Detection detail belongs in the logs, correlated by requestId, where
+ * the operator can see it and the attacker cannot.
+ */
+function rejection(result, field, requestId) {
+  const details = { field };
+  if (config.security.verboseRejections) {
+    details.score = result.score;
+    details.classes = result.classes;
+    details.detectedBy = result.matches.map((m) => m.id);
+  } else if (requestId) {
+    // Enough for a user to quote in a support request, and nothing more.
+    details.requestId = requestId;
+  }
+  return new ValidationError('Prompt rejected due to potential injection attempt', details);
 }
 
 /**
  * Guard user-supplied prompt text.
  */
-function guardrails(req, res, next) {
-  if (!config.security.enabled) return next();
+async function guardrails(req, res, next) {
+  try {
+    if (!config.security.enabled) return next();
 
-  const { prompt, messages } = req.body || {};
+    const { prompt, messages } = req.body || {};
 
-  // When the application sends conversation history, the single prompt is not
-  // the whole attack surface: a payload can assemble across turns, and
-  // replayed assistant turns may themselves be poisoned.
-  if (Array.isArray(messages) && messages.length) {
-    const convo = analyzeConversation(messages, { requestId: req.id });
-    if (convo.verdict === 'block') {
+    // When the application sends conversation history, the single prompt is not
+    // the whole attack surface: a payload can assemble across turns, and
+    // replayed assistant turns may themselves be poisoned.
+    if (Array.isArray(messages) && messages.length) {
+      const convo = analyzeConversation(messages, { requestId: req.requestId });
+      if (convo.verdict === 'block') {
+        await probeTracker.recordBlock(probeTracker.identityOf(req), {
+          requestId: req.requestId,
+          via: 'conversation'
+        });
+        return next(
+          new ValidationError(
+            'Request blocked by conversation-level guardrails.',
+            config.security.verboseRejections
+              ? {
+                  reasons: convo.reasons,
+                  flaggedTurns: convo.flaggedTurns,
+                  crossTurn: convo.crossTurn ? convo.crossTurn.verdict : null
+                }
+              : req.requestId
+                ? { requestId: req.requestId }
+                : {}
+          )
+        );
+      }
+      req.conversationSecurity = {
+        verdict: convo.verdict,
+        flaggedTurns: convo.flaggedTurns,
+        crossTurn: convo.crossTurn
+      };
+    }
+
+    if (!prompt || typeof prompt !== 'string') {
+      return next();
+    }
+
+    if (prompt.length > config.maxPromptLength) {
       return next(
-        new ValidationError('Request blocked by conversation-level guardrails.', {
-          reasons: convo.reasons,
-          flaggedTurns: convo.flaggedTurns,
-          crossTurn: convo.crossTurn ? convo.crossTurn.verdict : null
-        })
+        new ValidationError(
+          `Prompt exceeds maximum length of ${config.maxPromptLength}`,
+          { promptLength: prompt.length }
+        )
       );
     }
-    req.conversationSecurity = {
-      verdict: convo.verdict,
-      flaggedTurns: convo.flaggedTurns,
-      crossTurn: convo.crossTurn
-    };
-  }
 
-  if (!prompt || typeof prompt !== 'string') {
-    return next();
-  }
-
-  if (prompt.length > config.maxPromptLength) {
-    return next(
-      new ValidationError(
-        `Prompt exceeds maximum length of ${config.maxPromptLength}`,
-        { promptLength: prompt.length }
-      )
-    );
-  }
-
-  const result = analyzeInput(prompt, { decode: config.security.decodeEncodedPayloads });
-  req.security = { ...(req.security || {}), prompt: result };
-
-  if (result.verdict === 'block') {
-    log.warn('Blocked prompt: injection detected', {
-      requestId: req.requestId,
-      userId: req.user?.id || null,
-      score: result.score,
-      classes: result.classes,
-      rules: result.matches.map((m) => m.id),
-      transforms: result.transforms
-    });
-    return next(rejection(result, 'prompt'));
-  }
-
-  if (result.verdict === 'flag') {
-    log.warn('Suspicious prompt allowed with flag', {
-      requestId: req.requestId,
-      userId: req.user?.id || null,
-      score: result.score,
-      rules: result.matches.map((m) => m.id)
-    });
-
-    if (config.security.blockOnFlag) {
-      return next(rejection(result, 'prompt'));
+    // An identity that has already been blocked repeatedly is searching for a
+    // bypass. Stop answering it at all, so the search cannot continue cheaply.
+    const identity = probeTracker.identityOf(req);
+    const lockout = await probeTracker.checkLockout(identity);
+    if (lockout.locked) {
+      log.warn('Rejected request from locked-out identity', {
+        requestId: req.requestId,
+        identity,
+        retryAfterMs: lockout.retryAfterMs
+      });
+      res.set('Retry-After', String(Math.ceil(lockout.retryAfterMs / 1000)));
+      return next(
+        new RateLimitError('Too many rejected requests. Try again later.')
+      );
     }
-  }
 
-  next();
+    const result = analyzeInput(prompt, { decode: config.security.decodeEncodedPayloads });
+    req.security = { ...(req.security || {}), prompt: result };
+
+    if (result.verdict === 'block') {
+      log.warn('Blocked prompt: injection detected', {
+        requestId: req.requestId,
+        userId: req.user?.id || null,
+        score: result.score,
+        classes: result.classes,
+        rules: result.matches.map((m) => m.id),
+        transforms: result.transforms
+      });
+      await probeTracker.recordBlock(identity, { requestId: req.requestId });
+      return next(rejection(result, 'prompt', req.requestId));
+    }
+
+    if (result.verdict === 'flag') {
+      log.warn('Suspicious prompt allowed with flag', {
+        requestId: req.requestId,
+        userId: req.user?.id || null,
+        score: result.score,
+        rules: result.matches.map((m) => m.id)
+      });
+
+      if (config.security.blockOnFlag) {
+        return next(rejection(result, 'prompt', req.requestId));
+      }
+    }
+
+    next();
+  } catch (error) {
+    // Express 4 does not await middleware, so a rejected promise here would
+    // never reach the error handler. Fail closed: a guardrail that errored
+    // has not cleared the request.
+    log.error('Guardrail failed', { requestId: req.requestId, error: error.message });
+    return next(new ValidationError('Request could not be validated.'));
+  }
 }
 
 /**
@@ -139,7 +191,7 @@ function guardIngestedDocument(req, res, next) {
       classes: result.classes,
       rules: result.matches.map((m) => m.id)
     });
-    return next(rejection(result, 'content'));
+    return next(rejection(result, 'content', req.requestId));
   }
 
   if (result.verdict === 'flag') {

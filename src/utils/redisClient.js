@@ -107,6 +107,19 @@ if (config.redisUrl) {
     'REDIS_URL not configured - using in-process fallback store. ' +
       'Rate limits and cache are per-process only; configure Redis for multi-replica deployments.'
   );
+
+  // A per-process limiter silently enforces N times the configured limit
+  // across N replicas, and a per-process probe tracker lets an attacker reset
+  // their strike count by reconnecting. Neither failure is visible from
+  // inside the process, so a deployment that knows it is multi-replica can
+  // ask to fail fast at boot instead of discovering it in production.
+  if (process.env.REQUIRE_REDIS === 'true') {
+    throw new Error(
+      'REQUIRE_REDIS=true but REDIS_URL is not set. Refusing to start: rate ' +
+        'limiting and probe tracking would be per-process only, which silently ' +
+        'multiplies the effective rate limit by the number of replicas.'
+    );
+  }
 }
 
 module.exports = redis;

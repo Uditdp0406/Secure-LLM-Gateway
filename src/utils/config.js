@@ -74,6 +74,9 @@ const config = {
     // and system-prompt leakage are always checked.
     // Output-side egress control. Auto-fetched content (markdown images,
     // <img>, iframes) is neutralised unless its host is listed here.
+    // Detection detail in client responses is an oracle for bypass hunting:
+    // off by default, for local debugging only.
+    verboseRejections: process.env.SECURITY_VERBOSE_REJECTIONS === 'true',
     scanEgress: process.env.SECURITY_SCAN_EGRESS !== 'false',
     egressAllowedHosts: (process.env.SECURITY_EGRESS_ALLOWED_HOSTS || '')
       .split(',')
