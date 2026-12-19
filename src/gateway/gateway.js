@@ -71,10 +71,14 @@ class Gateway {
     // ==========================
     let finalPrompt = prompt;
     let ragUsed = false;
+    let ragReport = null;
 
     if (options.useRag && config.rag?.enabled) {
-      finalPrompt =
-        await ragService.enrichPromptWithContext(prompt);
+      const enriched = await ragService.enrichPromptWithContext(prompt, {
+        requestId
+      });
+      finalPrompt = enriched.prompt;
+      ragReport = enriched.report;
       ragUsed = true;
     }
 
@@ -183,6 +187,7 @@ class Gateway {
           timestamp: new Date().toISOString(),
           circuitState: breaker.getState(),
           ragUsed,
+          ...(ragReport ? { rag: ragReport } : {}),
           cache: 'MISS'
         }
       };

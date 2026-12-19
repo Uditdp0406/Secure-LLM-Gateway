@@ -4,8 +4,9 @@ const embeddingService = require('../../services/embeddingService');
 const vectorStore = require('../../services/vectorStore');
 const chunker = require('../../services/chunker');
 const config = require('../../utils/config');
+const { guardIngestedDocument } = require('../middleware/guardRails');
 
-router.post('/rag/documents', async (req, res, next) => {
+router.post('/rag/documents', guardIngestedDocument, async (req, res, next) => {
   try {
     if (req.user?.role !== 'admin') {
       return res.status(403).json({

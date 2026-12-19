@@ -53,6 +53,36 @@ const config = {
   },
 
   // ==========================
+  // Security / Guardrails
+  // ==========================
+  security: {
+    enabled: process.env.SECURITY_ENABLED !== 'false',
+    // Reject requests that only reach the "flag" band as well as the "block"
+    // band. Off by default: flagged prompts are logged and allowed.
+    blockOnFlag: process.env.SECURITY_BLOCK_ON_FLAG === 'true',
+    // Decode embedded base64/hex/rot13 payloads and scan the decoded text.
+    decodeEncodedPayloads: process.env.SECURITY_DECODE_PAYLOADS !== 'false',
+    // Inspect retrieved RAG chunks at prompt-assembly time.
+    scanRetrievedContext: process.env.SECURITY_SCAN_CONTEXT !== 'false',
+    // Inspect model responses for system-prompt leakage and secret egress.
+    scanResponses: process.env.SECURITY_SCAN_RESPONSES !== 'false',
+    // Redact rather than reject when a response trips the output filter.
+    redactResponses: process.env.SECURITY_REDACT_RESPONSES !== 'false',
+    // Optional LLM-judge tier. OFF by default: it costs a provider call per
+    // request and makes results non-deterministic, so the benchmark and the
+    // test suite never use it.
+    llmJudge: {
+      enabled: process.env.SECURITY_LLM_JUDGE_ENABLED === 'true',
+      provider: process.env.SECURITY_LLM_JUDGE_PROVIDER || 'mock',
+      model: process.env.SECURITY_LLM_JUDGE_MODEL || '',
+      // Only consult the judge when the deterministic score lands in the
+      // ambiguous band below the block threshold.
+      minScore: parseFloat(process.env.SECURITY_LLM_JUDGE_MIN_SCORE || '0.3'),
+      timeoutMs: parseInt(process.env.SECURITY_LLM_JUDGE_TIMEOUT_MS || '4000')
+    }
+  },
+
+  // ==========================
   // Circuit Breaker
   // ==========================
   circuitBreaker: {
