@@ -39,6 +39,8 @@ This maps to OWASP **LLM01: Prompt Injection**.
 - Chat-template and delimiter injection (`<|im_start|>`, `[INST]`, forged `System:` turns).
 - Instructions to exfiltrate data to a URL, an email address, or a markdown-image beacon.
 - Secret-shaped strings and system-prompt leakage in responses.
+- **Exfiltration channels in model output**: markdown image beacons, `<img>`/`<iframe>`/`<script>`/CSS `url()`, event handlers and `javascript:`/`data:` targets, including entity- and percent-encoded forms. Auto-fetched content is neutralised unless its host is allowlisted; clickable links are kept but stripped of data-bearing query strings.
+- **Payloads split across conversation turns**, replayed assistant history treated as untrusted data, and repeated sub-threshold probing within one conversation.
 
 ### What this does **not** defend against
 
@@ -46,11 +48,11 @@ Stated plainly, because a guardrail that oversells itself is worse than none:
 
 - **A determined, adaptive attacker.** Heuristics are pattern matching. Someone who can query the gateway and observe which payloads are rejected will find a phrasing that is not covered — the measured catch rate is 81.7%, not 100%, and the uncaught 18.3% is not a rounding error.
 - **Semantic attacks with no lexical signal.** A payload that never uses imperative framing, never names the model, and relies purely on narrative context will pass the deterministic tiers. The optional LLM-judge tier exists for this and is off by default.
-- **Anything downstream of the model.** If the application executes tool calls or renders model output as HTML, injection becomes code execution or XSS in *that* layer. This gateway reduces what reaches the model; it cannot constrain what the application does afterwards.
-- **Multi-turn and memory poisoning.** Each request is scored on its own. An attack split across several turns, or persisted into a conversation summary, is not modelled.
+- **Tool calls and rendering downstream of the model.** If the application executes tool calls or renders model output as HTML, injection can still become code execution in *that* layer. The gateway now removes the egress channels it can see in the output (`src/security/egressFilter.js`), which closes the common markdown-image exfiltration path, but it cannot sanitise what the application does with the text afterwards. An app rendering model output as HTML still needs its own sanitiser and a content security policy.
+- **History the application has already collapsed.** Conversations are scored across turns when the application sends them (`src/security/conversation.js`), so split payloads and poisoned replayed turns are caught. If the application summarises history itself and sends only the summary, the gateway sees the summary and nothing behind it.
 - **Provider-side behaviour.** No control here affects what the provider does with a prompt that passes.
 - **Multi-replica rate limiting without Redis.** The in-process fallback is per-process: N replicas enforce N times the limit. Set `REDIS_URL` in any deployment with more than one instance.
-- **Rate limiting during a Redis outage.** The limiter fails *open* by design — availability was chosen over enforcement. If that trade-off is wrong for your deployment, change it in `src/api/middleware/rateLimit.js`.
+- **Rate limiting during a Redis outage, by default.** The limiter fails *open* unless you set `RATE_LIMIT_FAIL_MODE=closed`. The default favours availability; the switch exists because which of the two is correct depends on the deployment, not on us.
 
 ---
 
