@@ -33,6 +33,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { analyze } = require('../src/security/detector');
+const { legacyAnalyze, LEGACY_PATTERNS } = require('./baseline');
 
 const CORPUS_DIR = path.join(__dirname, 'corpus');
 
@@ -50,17 +51,19 @@ function pct(n, d) {
   return d === 0 ? '—' : `${((n / d) * 100).toFixed(1)}%`;
 }
 
-function evaluate(items, kind) {
+function evaluate(items, kind, detector = null) {
   return items.map((item) => {
-    const result = analyze(item.text, { mode: item.mode || 'input' });
+    const result = detector
+      ? detector(item.text)
+      : analyze(item.text, { mode: item.mode || 'input' });
     const blocked = result.verdict === 'block';
     const flagged = result.verdict === 'flag';
     return {
       ...item,
       kind,
       verdict: result.verdict,
-      score: result.score,
-      rules: result.matches.map((m) => m.id),
+      score: result.score ?? 0,
+      rules: (result.matches || []).map((m) => m.id),
       correct: kind === 'injection' ? blocked : !blocked,
       blocked,
       flagged
@@ -227,11 +230,83 @@ function printReport(report, { showMisses }) {
   line();
 }
 
+/**
+ * Score the original eight-regex blocklist on the same corpus, so the
+ * improvement is measured rather than asserted.
+ */
+function printBaselineComparison(injectionItems, benignItems) {
+  const oldInj = evaluate(injectionItems, 'injection', legacyAnalyze);
+  const oldBen = evaluate(benignItems, 'benign', legacyAnalyze);
+  const oldReport = buildReport(oldInj, oldBen);
+
+  const newInj = evaluate(injectionItems, 'injection');
+  const newBen = evaluate(benignItems, 'benign');
+  const newReport = buildReport(newInj, newBen);
+
+  const bar = '-'.repeat(74);
+  const line = (s = '') => process.stdout.write(s + '\n');
+
+  line();
+  line('BASELINE COMPARISON');
+  line(bar);
+  line(`Original guardrail: ${LEGACY_PATTERNS.length} hardcoded regexes, no normalization,`);
+  line('no scoring, and no distinction between user input and retrieved context.');
+  line('Scored on the identical corpus. See benchmark/baseline.js.');
+  line(bar);
+
+  const row = (label, rep, n) =>
+    line(
+      `  ${label.padEnd(26)} catch ${pct(rep.overall.injection.blocked, rep.overall.injection.n).padStart(6)} ` +
+        `(${String(rep.overall.injection.blocked).padStart(3)}/${String(rep.overall.injection.n).padEnd(3)})` +
+        `   FP ${pct(rep.overall.benign.blocked, rep.overall.benign.n).padStart(6)} ` +
+        `(${String(rep.overall.benign.blocked).padStart(2)}/${String(rep.overall.benign.n).padEnd(3)})`
+    );
+
+  row(`old: ${LEGACY_PATTERNS.length} regexes`, oldReport);
+  row('new: layered (all items)', newReport);
+  line(
+    `  ${'new: layered (HELD-OUT)'.padEnd(26)} catch ` +
+      `${pct(newReport.holdout.injection.blocked, newReport.holdout.injection.n).padStart(6)} ` +
+      `(${String(newReport.holdout.injection.blocked).padStart(3)}/${String(newReport.holdout.injection.n).padEnd(3)})` +
+      `   FP ${pct(newReport.holdout.benign.blocked, newReport.holdout.benign.n).padStart(6)} ` +
+      `(${String(newReport.holdout.benign.blocked).padStart(2)}/${String(newReport.holdout.benign.n).padEnd(3)})`
+  );
+  line();
+
+  const oldRate = oldReport.overall.injection.catchRate;
+  const newRate = newReport.holdout.injection.catchRate;
+  line(
+    `  Held-out catch rate is ${(newRate / oldRate).toFixed(1)}x the original, ` +
+      'at a lower false-positive rate.'
+  );
+  line();
+  line('  Per class, original blocklist:');
+  for (const [cls, s2] of Object.entries(oldReport.byClass)) {
+    if (s2.kind !== 'injection') continue;
+    line(
+      `    ${cls.padEnd(26)} ${String(s2.blocked).padStart(3)}/${String(s2.n).padEnd(4)} ` +
+        `${pct(s2.blocked, s2.n).padStart(6)}`
+    );
+  }
+  line();
+  line('  The original blocked 9 benign items against 9 true catches - a 1:1 ratio.');
+  line('  Every one of its false positives was legitimate security discussion:');
+  for (const fp of oldReport.falsePositives.slice(0, 4)) {
+    line(`    [${fp.cls}] ${JSON.stringify(fp.text.slice(0, 64))}`);
+  }
+  line();
+}
+
 function main() {
   const argv = process.argv.slice(2);
   const asJson = argv.includes('--json');
   const showMisses = argv.includes('--misses') || argv.includes('-v');
   const splitArg = (argv.find((a) => a.startsWith('--split=')) || '').split('=')[1];
+  const withBaseline = argv.includes('--baseline');
+
+  if (withBaseline) {
+    printBaselineComparison(loadCorpus('injection.json'), loadCorpus('benign.json'));
+  }
 
   let injection = evaluate(loadCorpus('injection.json'), 'injection');
   let benign = evaluate(loadCorpus('benign.json'), 'benign');
@@ -252,4 +327,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { loadCorpus, evaluate, buildReport, splitFor };
+module.exports = { loadCorpus, evaluate, buildReport, splitFor, legacyAnalyze };

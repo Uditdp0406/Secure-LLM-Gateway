@@ -9,7 +9,9 @@
     "test": "node --test \"test/**/*.test.js\"",
     "test:watch": "node --test --watch \"test/**/*.test.js\"",
     "benchmark": "node benchmark/run.js",
-    "benchmark:json": "node benchmark/run.js --json"
+    "benchmark:json": "node benchmark/run.js --json",
+    "benchmark:baseline": "node benchmark/run.js --baseline",
+    "benchmark:latency": "node benchmark/latency.js"
   },
   "keywords": [
     "llm",
