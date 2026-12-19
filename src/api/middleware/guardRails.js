@@ -20,6 +20,7 @@ const { analyzeInput, analyzeContext } = require('../../security/detector');
 const { analyzeConversation } = require('../../security/conversation');
 const probeTracker = require('../../security/probeTracker');
 const { refine } = require('../../security/llmJudge');
+const conversationStore = require('../../security/conversationStore');
 const { ValidationError, RateLimitError } = require('../../utils/errors');
 const config = require('../../utils/config');
 const logger = require('../../utils/logger');
@@ -60,12 +61,31 @@ async function guardrails(req, res, next) {
     if (!config.security.enabled) return next();
 
     const { prompt, messages } = req.body || {};
+    const identity = probeTracker.identityOf(req);
 
     // When the application sends conversation history, the single prompt is not
     // the whole attack surface: a payload can assemble across turns, and
     // replayed assistant turns may themselves be poisoned.
-    if (Array.isArray(messages) && messages.length) {
-      const convo = analyzeConversation(messages, { requestId: req.requestId });
+    // Turns to analyse. The caller's own `messages` win when supplied, since
+    // they are authoritative for that request. Otherwise the gateway's own
+    // window is used, which is what makes multi-turn defence work for an
+    // application that keeps history itself and sends only a bare prompt -
+    // and what makes a payload split across separate HTTP requests visible at
+    // all, since each request genuinely contains nothing on its own.
+    const conversationId = conversationStore.conversationIdOf(req);
+    let turns = Array.isArray(messages) && messages.length ? messages : null;
+    let turnSource = turns ? 'request' : null;
+
+    if (!turns && conversationId && typeof prompt === 'string' && prompt.trim()) {
+      const history = await conversationStore.recentTurns(identity, conversationId);
+      if (history.length) {
+        turns = [...history, { role: 'user', content: prompt }];
+        turnSource = 'gateway';
+      }
+    }
+
+    if (turns && turns.length) {
+      const convo = analyzeConversation(turns, { requestId: req.requestId });
       if (convo.verdict === 'block') {
         await probeTracker.recordBlock(probeTracker.identityOf(req), {
           requestId: req.requestId,
@@ -89,7 +109,8 @@ async function guardrails(req, res, next) {
       req.conversationSecurity = {
         verdict: convo.verdict,
         flaggedTurns: convo.flaggedTurns,
-        crossTurn: convo.crossTurn
+        crossTurn: convo.crossTurn,
+        turnSource
       };
     }
 
@@ -108,7 +129,6 @@ async function guardrails(req, res, next) {
 
     // An identity that has already been blocked repeatedly is searching for a
     // bypass. Stop answering it at all, so the search cannot continue cheaply.
-    const identity = probeTracker.identityOf(req);
     const lockout = await probeTracker.checkLockout(identity);
     if (lockout.locked) {
       log.warn('Rejected request from locked-out identity', {
@@ -158,6 +178,14 @@ async function guardrails(req, res, next) {
       if (config.security.blockOnFlag) {
         return next(rejection(result, 'prompt', req.requestId));
       }
+    }
+
+    // Recorded after analysis so this turn is not counted twice, and only
+    // once it has cleared: a rejected request never became part of the
+    // conversation as the model saw it. The normalized form is stored rather
+    // than the raw body - it is what the detector reads, and it is smaller.
+    if (conversationId && typeof prompt === 'string' && prompt.trim()) {
+      await conversationStore.appendTurn(identity, conversationId, result.normalized || prompt);
     }
 
     next();
