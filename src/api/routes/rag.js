@@ -27,7 +27,15 @@ router.post('/rag/documents', async (req, res, next) => {
       const embedding =
         await embeddingService.generateEmbedding(chunks[i]);
 
-      await vectorStore.addChunk(id, i, chunks[i], embedding);
+      await vectorStore.addDocuments([
+        {
+          id: `${id}#${i}`,
+          documentId: id,
+          chunkIndex: i,
+          content: chunks[i],
+          embedding
+        }
+      ]);
     }
 
     res.json({
