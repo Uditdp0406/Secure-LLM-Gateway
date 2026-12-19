@@ -76,6 +76,9 @@ const config = {
     // <img>, iframes) is neutralised unless its host is listed here.
     // Detection detail in client responses is an oracle for bypass hunting:
     // off by default, for local debugging only.
+    // Tier 1.5 statistical model. Deterministic and offline; weights are
+    // committed. Disable to run on signatures alone.
+    statisticalTier: process.env.SECURITY_STATISTICAL_TIER !== 'false',
     verboseRejections: process.env.SECURITY_VERBOSE_REJECTIONS === 'true',
     scanEgress: process.env.SECURITY_SCAN_EGRESS !== 'false',
     egressAllowedHosts: (process.env.SECURITY_EGRESS_ALLOWED_HOSTS || '')

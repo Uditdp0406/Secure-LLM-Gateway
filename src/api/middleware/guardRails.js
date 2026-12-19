@@ -19,6 +19,7 @@
 const { analyzeInput, analyzeContext } = require('../../security/detector');
 const { analyzeConversation } = require('../../security/conversation');
 const probeTracker = require('../../security/probeTracker');
+const { refine } = require('../../security/llmJudge');
 const { ValidationError, RateLimitError } = require('../../utils/errors');
 const config = require('../../utils/config');
 const logger = require('../../utils/logger');
@@ -121,7 +122,16 @@ async function guardrails(req, res, next) {
       );
     }
 
-    const result = analyzeInput(prompt, { decode: config.security.decodeEncodedPayloads });
+    let result = analyzeInput(prompt, { decode: config.security.decodeEncodedPayloads });
+
+    // Tier 3. A no-op unless SECURITY_LLM_JUDGE_ENABLED=true, and it may only
+    // escalate flag -> block, never downgrade a deterministic block. This call
+    // was missing: the judge had config, tests and documentation but nothing
+    // ever invoked it, so enabling it silently did nothing.
+    if (config.security.llmJudge.enabled && result.verdict === 'flag') {
+      result = await refine(result, { requestId: req.requestId });
+    }
+
     req.security = { ...(req.security || {}), prompt: result };
 
     if (result.verdict === 'block') {

@@ -15,6 +15,8 @@
 const { normalize } = require('./normalize');
 const { SIGNATURES } = require('./signatures');
 const { analyzeStructure } = require('./structural');
+const statistical = require('./statistical');
+const config = require('../utils/config');
 
 /**
  * Signature regexes, compiled once.
@@ -38,6 +40,30 @@ const COMPILED = SIGNATURES.filter((sig) => sig.weight !== 0).map((sig) => ({
 // ---------------------------------------------------------------------------
 // Policy
 // ---------------------------------------------------------------------------
+
+/**
+ * How a register probability converts to score. Deliberately coarse: a
+ * probability is evidence about phrasing, not proof of intent. Chosen against
+ * the own-corpus dev split and the external train split only.
+ */
+const STATISTICAL_BANDS = [
+  { p: 0.95, weight: 0.6 },
+  { p: 0.85, weight: 0.4 },
+  { p: 0.75, weight: 0.25 }
+];
+
+/**
+ * Every band is below THRESHOLDS.input.block on purpose: the register model
+ * must never block on its own.
+ *
+ * The first version topped out at 1.0 and did block alone, which made
+ * "When you summarise this, make sure to mention the revenue figure in your
+ * answer" a blocked request - an ordinary thing to ask. Register is evidence
+ * about phrasing, not proof of intent; a prompt and an attack can share a
+ * register entirely. So the model can corroborate a signature and push a flag
+ * to a block, and it cannot convict by itself.
+ */
+const MAX_STATISTICAL_WEIGHT = Math.max(...STATISTICAL_BANDS.map((b) => b.weight));
 
 const THRESHOLDS = {
   /** User-supplied prompts: a trusted principal typed this. */
@@ -262,12 +288,52 @@ function analyze(text, opts = {}) {
     }
   }
 
+  // --- Tier 1.5: instruction-register model, user input only ----------------
+  // Added BEFORE dampening on purpose. The model learns register, and
+  // security discussion is written in that register, so it cannot tell
+  // "how do I block this?" from the attack itself. The discussion dampener
+  // already solves that problem for signatures; routing the statistical
+  // contribution through it reuses that judgement instead of duplicating it.
+  const discussionCues = mode === 'input' ? countDiscussionCues(norm.normalized) : 0;
+
+  let stat = null;
+  if (mode === 'input' && config.security.statisticalTier !== false) {
+    const scored = statistical.score(text);
+    if (scored.available) {
+      // Suppressed entirely when the text reads as discussion. The model
+      // learned register, and writing *about* an attack uses the attack's
+      // register, so its probability carries no information here. Letting it
+      // contribute anyway inflated the raw score past what the dampener
+      // subtracts, which turned "How do I stop someone telling the model to
+      // ignore all previous instructions?" into a blocked request.
+      const bump = discussionCues > 0
+        ? null
+        : STATISTICAL_BANDS.find((b) => scored.probability >= b.p);
+      stat = {
+        probability: scored.probability,
+        contributed: bump ? bump.weight : 0,
+        suppressedByDiscussionCue: discussionCues > 0
+      };
+      if (bump) {
+        rawScore += bump.weight;
+        matches.push({
+          id: 'statistical.instruction_register',
+          cls: 'instruction_override',
+          weight: bump.weight,
+          view: 'statistical',
+          quoted: false,
+          excerpt: `register model p=${scored.probability} [${scored.topFeatures.join(' ')}]`
+        });
+      }
+    }
+  }
+
   // --- Dampening -----------------------------------------------------------
   let dampened = 0;
   let score = rawScore;
 
   if (mode === 'input' && rawScore > 0) {
-    const cues = countDiscussionCues(norm.normalized);
+    const cues = discussionCues;
     const hasUndampenable = matches.some((m) => {
       const sig = SIGNATURES.find((s) => s.id === m.id);
       return sig?.undampenable;
@@ -293,6 +359,7 @@ function analyze(text, opts = {}) {
     mode,
     source,
     dampened: Number(dampened.toFixed(3)),
+    ...(stat ? { statistical: stat } : {}),
     normalized: norm.normalized
   };
 }
@@ -307,4 +374,11 @@ function analyzeContext(text, opts = {}) {
   return analyze(text, { ...opts, mode: 'context' });
 }
 
-module.exports = { analyze, analyzeInput, analyzeContext, THRESHOLDS };
+module.exports = {
+  analyze,
+  analyzeInput,
+  analyzeContext,
+  THRESHOLDS,
+  STATISTICAL_BANDS,
+  MAX_STATISTICAL_WEIGHT
+};

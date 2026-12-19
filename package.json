@@ -12,7 +12,8 @@
     "benchmark:json": "node benchmark/run.js --json",
     "benchmark:baseline": "node benchmark/run.js --baseline",
     "benchmark:latency": "node benchmark/latency.js",
-    "benchmark:external": "node benchmark/external.js"
+    "benchmark:external": "node benchmark/external.js",
+    "train": "node benchmark/train.js"
   },
   "keywords": [
     "llm",
