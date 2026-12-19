@@ -1,16 +1,27 @@
 {
   "name": "secure-llm-gateway",
   "version": "1.0.0",
-  "description": "",
+  "description": "Secure LLM gateway for Node.js: layered prompt-injection defence for user input and retrieved RAG context, with a scored evaluation benchmark.",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test test/unit/ test/integration/ test/security/",
+    "test:watch": "node --test --watch test/",
+    "benchmark": "node benchmark/run.js",
+    "benchmark:json": "node benchmark/run.js --json"
   },
-  "keywords": [],
+  "keywords": [
+    "llm",
+    "gateway",
+    "prompt-injection",
+    "llm-security",
+    "rag",
+    "guardrails",
+    "owasp-llm01"
+  ],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "type": "commonjs",
   "dependencies": {
     "bcryptjs": "^3.0.3",
