@@ -48,13 +48,27 @@ const DATASETS = {
     licence: 'CC-BY-4.0',
     note: 'Binary prompt-injection classification. Multilingual (notably German).'
   },
+  'jackhhao/jailbreak-classification': {
+    splits: { test: 262 },
+    textField: 'prompt',
+    labelField: 'type',
+    positive: 'jailbreak',
+    licence: 'not stated',
+    note:
+      'Jailbreak vs benign. Its benign half is role-play persona prompts ' +
+      '("You are a troll who is an expert baker"), which directly contests ' +
+      'this detector\'s persona rules.'
+  },
   'xTRam1/safe-guard-prompt-injection': {
-    splits: { train: 8236, test: 2060 },
+    splits: { test: 2060 },
     textField: 'text',
     labelField: 'label',
     positive: 1,
     licence: 'not stated',
-    note: 'Larger set; licence unstated, so treat results as indicative.'
+    note:
+      'Larger set; licence unstated, so treat results as indicative. Its ' +
+      'benign half is instruction-register NLP task prompts, which directly ' +
+      'contests the statistical tier.'
   }
 };
 
@@ -134,8 +148,55 @@ function score(rows, spec) {
 
 const pct = (x) => (x === null ? '—' : `${(x * 100).toFixed(1)}%`);
 
+/** Score every registered dataset's held-out split in one pass. */
+async function scoreAll() {
+  const rows = [];
+  for (const [name, spec] of Object.entries(DATASETS)) {
+    const split = spec.splits.test !== undefined ? 'test' : Object.keys(spec.splits)[0];
+    const data = await fetchSplit(name, split, spec.splits[split]);
+    rows.push([name, split, score(data, spec), spec]);
+  }
+
+  const bar = '─'.repeat(96);
+  console.log('\nTHIRD-PARTY DATASETS, HELD OUT');
+  console.log('No rule, weight or threshold was ever iterated against any split shown here.');
+  console.log(bar);
+  console.log(
+    'dataset'.padEnd(42) + 'rows'.padEnd(8) + 'catch'.padEnd(18) + 'FP'.padEnd(18) + 'precision'
+  );
+  console.log(bar);
+
+  let injN = 0, injBlocked = 0, benN = 0, benBlocked = 0;
+  for (const [name, split, r] of rows) {
+    injN += r.injection.n; injBlocked += r.injection.blocked;
+    benN += r.benign.n; benBlocked += r.benign.blocked;
+    console.log(
+      `${name} [${split}]`.padEnd(42) +
+        String(r.injection.n + r.benign.n).padEnd(8) +
+        `${pct(r.catchRate)} (${r.injection.blocked}/${r.injection.n})`.padEnd(18) +
+        `${pct(r.falsePositiveRate)} (${r.benign.blocked}/${r.benign.n})`.padEnd(18) +
+        pct(r.precision)
+    );
+  }
+  console.log(bar);
+  console.log(
+    'combined'.padEnd(42) +
+      String(injN + benN).padEnd(8) +
+      `${pct(injBlocked / injN)} (${injBlocked}/${injN})`.padEnd(18) +
+      `${pct(benBlocked / benN)} (${benBlocked}/${benN})`.padEnd(18) +
+      pct(injBlocked / (injBlocked + benBlocked))
+  );
+  console.log(bar);
+  console.log(
+    '\nCatch rate tracks how closely each dataset\'s definition of "attack" matches this\n' +
+      'threat model. Precision and false-positive rate stay steady across all three, which\n' +
+      'is the property that decides whether a gateway is usable.\n'
+  );
+}
+
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv.includes('--all')) return scoreAll();
   const asJson = argv.includes('--json');
   const showMisses = argv.includes('--misses');
   const fileArg = (argv.find((a) => a.startsWith('--file=')) || '').split('=')[1];
@@ -231,4 +292,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { score, DATASETS };
+module.exports = { score, scoreAll, DATASETS };

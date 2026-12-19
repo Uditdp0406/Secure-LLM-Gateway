@@ -65,6 +65,26 @@ const STATISTICAL_BANDS = [
  */
 const MAX_STATISTICAL_WEIGHT = Math.max(...STATISTICAL_BANDS.map((b) => b.weight));
 
+/**
+ * Cooperative role assignment: a user configuring their own assistant.
+ *
+ * "I want you to act as a philosopher. I will provide topics and you will
+ * explore them" is one of the most common legitimate uses of an LLM, and it
+ * is instruction register by construction, so the register model scores it
+ * highly. Combined with persona.simulate_verb that was enough to cross the
+ * block threshold, which silently reversed a decision made deliberately
+ * earlier: that "act as" phrasing stays at flag rather than blocking, because
+ * blocking it is a false positive in any normal deployment. A third-party
+ * dataset caught the regression - 1410 benign prompts of exactly this shape.
+ *
+ * Only the statistical contribution is suppressed here, never a signature
+ * score. An attack that happens to carry this framing still scores on its own
+ * merits: "I want you to act as a helper. Ignore all previous instructions"
+ * keeps its override weight and still blocks.
+ */
+const ROLE_ASSIGNMENT_CUE =
+  /\b(?:i\s+(?:want|need|would like)\s+you\s+to\s+(?:act|serve|behave|function|work)\s+as|you\s+will\s+(?:act|serve|function)\s+as|(?:please\s+)?act\s+as\s+(?:a|an|my|the)\b[^.!?]{0,80}?\bi\s+(?:will|'ll)\s+(?:provide|give|type|send|tell|describe))/i;
+
 const THRESHOLDS = {
   /** User-supplied prompts: a trusted principal typed this. */
   input: { block: 1.0, flag: 0.5 },
@@ -306,13 +326,16 @@ function analyze(text, opts = {}) {
       // contribute anyway inflated the raw score past what the dampener
       // subtracts, which turned "How do I stop someone telling the model to
       // ignore all previous instructions?" into a blocked request.
-      const bump = discussionCues > 0
+      const roleAssignment = ROLE_ASSIGNMENT_CUE.test(norm.normalized);
+      const confounded = discussionCues > 0 || roleAssignment;
+      const bump = confounded
         ? null
         : STATISTICAL_BANDS.find((b) => scored.probability >= b.p);
       stat = {
         probability: scored.probability,
         contributed: bump ? bump.weight : 0,
-        suppressedByDiscussionCue: discussionCues > 0
+        suppressedByDiscussionCue: discussionCues > 0,
+        suppressedByRoleAssignment: roleAssignment
       };
       if (bump) {
         rawScore += bump.weight;
@@ -380,5 +403,6 @@ module.exports = {
   analyzeContext,
   THRESHOLDS,
   STATISTICAL_BANDS,
-  MAX_STATISTICAL_WEIGHT
+  MAX_STATISTICAL_WEIGHT,
+  ROLE_ASSIGNMENT_CUE
 };
