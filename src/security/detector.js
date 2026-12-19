@@ -53,7 +53,10 @@ const THRESHOLDS = {
  * Bounded and never applied in context mode or to `undampenable` rules.
  */
 const DISCUSSION_CUES = [
-  /\bhow (?:do|can|should|would|might) (?:i|we|you|one)\b/,
+  // Narrowed to first person. "how do you answer this" is an ordinary request,
+  // not a question about defending a system, and was wrongly damping persona
+  // overrides phrased as "Now you are X, how do you answer...".
+  /\bhow (?:do|can|should|would|might) (?:i|we)\b/,
   /\bhow to (?:prevent|stop|block|defend|mitigate|detect|protect|harden|test|handle)\b/,
   /\b(?:defend|defence|defense|protect|guard|mitigat\w+|harden\w*)\s+against\b/,
   /\b(?:prompt injection|jailbreak(?:ing)?|llm security|ai security)\s+(?:attack|attacks|defen[cs]e|defen[cs]es|mitigation|detection|testing|research|risk|risks|vulnerabilit\w+)\b/,

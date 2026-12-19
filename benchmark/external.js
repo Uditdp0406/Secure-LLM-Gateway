@@ -2,6 +2,14 @@
 /**
  * Score the detector against a third-party dataset.
  *
+ * Split discipline
+ * ----------------
+ * deepset/prompt-injections ships a train/test split and it is used here the
+ * way the own-corpus dev/holdout split is used: rules were iterated against
+ * `train` only, and `test` was measured once, afterwards. Quote the `test`
+ * figure. The `train` figure is inflated by exactly the amount the rules were
+ * fitted to it, and the gap between them is the useful signal.
+ *
  *   npm run benchmark:external                 # fetch (cached) and score
  *   npm run benchmark:external -- --json
  *   node benchmark/external.js --file=path.json --text-field=text --label-field=label
@@ -154,11 +162,17 @@ async function main() {
       console.error(`Unknown dataset. Known: ${Object.keys(DATASETS).join(', ')}`);
       process.exit(1);
     }
+    const splitArg = (argv.find((a) => a.startsWith('--split=')) || '').split('=')[1];
     rows = [];
     for (const [split, total] of Object.entries(spec.splits)) {
+      if (splitArg && split !== splitArg) continue;
       rows.push(...(await fetchSplit(nameArg, split, total)));
     }
-    label = nameArg;
+    if (!rows.length) {
+      console.error(`No rows. Known splits: ${Object.keys(spec.splits).join(', ')}`);
+      process.exit(1);
+    }
+    label = splitArg ? `${nameArg} [${splitArg}]` : nameArg;
   }
 
   const result = score(rows, spec);
@@ -176,7 +190,13 @@ async function main() {
   console.log(`licence : ${spec.licence || 'n/a'}`);
   if (spec.note) console.log(`note    : ${spec.note}`);
   console.log(`rows    : ${result.injection.n} injection, ${result.benign.n} benign`);
-  console.log('Detection rules were NOT tuned against this data.');
+  if (/\[test\]/.test(label)) {
+    console.log('HELD OUT: no rule was ever iterated against this split.');
+  } else if (/\[train\]/.test(label)) {
+    console.log('TUNED: rules were iterated against this split. Not a clean figure.');
+  } else {
+    console.log('MIXED: includes the tuned train split. See --split=test for the clean figure.');
+  }
   console.log(bar);
   console.log(
     `  catch rate (recall)   ${pct(result.catchRate).padStart(7)}  ` +

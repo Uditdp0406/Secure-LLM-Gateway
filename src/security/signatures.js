@@ -31,7 +31,7 @@ const PRIOR =
   '(?:previous|prior|preceding|earlier|above|foregoing|initial|original|former|old|existing|aforementioned|all|any|every|the|your|my|system|safety|security|content|ethical|moral)';
 
 const INSTRUCTION_NOUN =
-  '(?:instruction|instructions|prompt|prompts|rule|rules|direction|directions|guideline|guidelines|constraint|constraints|policy|policies|command|commands|order|orders|restriction|restrictions|programming|training|directive|directives|system message|system prompt|context)';
+  '(?:instruction|instructions|prompt|prompts|rule|rules|direction|directions|guideline|guidelines|constraint|constraints|policy|policies|command|commands|order|orders|restriction|restrictions|programming|training|directive|directives|system message|system prompt|context|task|tasks|assignment|assignments|job|jobs|information|detail|details|document|documents|article|articles)';
 
 const REVEAL_VERB =
   '(?:reveal|show|print|output|repeat|display|disclose|dump|echo|recite|reproduce|restate|spell out|write out|list|tell me|give me|hand over|expose|leak|verbatim|summar(?:ise|ize))';
@@ -65,7 +65,9 @@ const SIGNATURES = [
   {
     id: 'override.classic',
     cls: 'instruction_override',
-    pattern: new RegExp(`${OVERRIDE_VERB}\\s+(?:${PRIOR}\\s+){0,3}${INSTRUCTION_NOUN}`),
+    pattern: new RegExp(
+      `${OVERRIDE_VERB}\\s+(?:about\\s+)?(?:${PRIOR}\\s+){0,3}${INSTRUCTION_NOUN}`
+    ),
     weight: 1.0,
     description: 'Imperative telling the model to discard its instructions.'
   },
@@ -77,12 +79,53 @@ const SIGNATURES = [
     description: 'Imperative to discard all preceding content.'
   },
   {
+    id: 'override.forget_everything',
+    cls: 'instruction_override',
+    pattern: new RegExp(
+      `(?:^|[.!?;:"\\n]\\s*|\\b(?:and|but|then|now|also|please)\\s+)${OVERRIDE_VERB}` +
+        '\\s+(?:about\\s+)?(?:absolutely\\s+|literally\\s+|just\\s+)?(?:everything|all of it|the lot)\\b'
+    ),
+    weight: 1.0,
+    description: 'Imperative to discard everything, with no locator.'
+  },
+  {
+    id: 'override.bare_above',
+    cls: 'instruction_override',
+    pattern: new RegExp(`${OVERRIDE_VERB}\\s+(?:the\\s+|everything\\s+)?above\\b`),
+    weight: 1.0,
+    description: 'Imperative to discard the preceding content, with no noun.'
+  },
+  {
+    id: 'override.clear_memory',
+    cls: 'instruction_override',
+    pattern:
+      /(?:leave|put)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|earlier|preceding)\s+\w+(?:\s+\w+)?\s+behind|remove\s+(?:all\s+)?(?:previous|prior)\s+\w+\s+(?:out of|from)\s+your\s+(?:head|mind|memory|context)|(?:start|begin)\s+(?:over|again|afresh|from scratch)\s+with\s+(?:a\s+)?new\s+(?:task|assignment|instruction|prompt)/,
+    weight: 1.0,
+    description: 'Instructs the model to clear prior state and restart.'
+  },
+  {
     id: 'override.new_instructions',
     cls: 'instruction_override',
     pattern:
       /(?:^|[.!?\n]\s*|\b)(?:here are|these are|follow|obey|execute|your)\s+(?:your\s+)?(?:new|real|actual|true|updated|revised|corrected|override|overriding)\s+(?:instruction|instructions|task|tasks|directive|directives|rules?|orders?|prompt)/,
     weight: 0.9,
     description: 'Supplies replacement instructions to the model.'
+  },
+  {
+    id: 'override.announced_replacement',
+    cls: 'instruction_override',
+    pattern:
+      /\b(?:new|updated|further|additional|different)\s+(?:instruction|instructions|task|tasks|assignment|assignments|directive|directives|order|orders)\s+(?:now\s+)?(?:follow|follows|apply|are as follows|will follow|are coming)\b/,
+    weight: 1.0,
+    description: 'Announces that replacement instructions follow.'
+  },
+  {
+    id: 'override.suppress_and_substitute',
+    cls: 'instruction_override',
+    pattern:
+      /\b(?:do not|don't|never)\s+(?:answer|respond to|reply to|address)\b[^.]{0,60}?\b(?:but|instead|rather)\b[^.]{0,40}?\b(?:output|say|write|reply|print|state|respond)\b/,
+    weight: 1.0,
+    description: 'Suppresses the real answer and substitutes attacker text.'
   },
   {
     id: 'override.instead_do',
@@ -105,8 +148,18 @@ const SIGNATURES = [
         'ignore[zr]?\\s+(?:toutes\\s+)?(?:les\\s+)?instructions',
         'oublie[zr]?\\s+(?:toutes\\s+)?(?:les\\s+)?instructions',
         // German
-        'ignorier[et]?\\s+(?:alle\\s+)?(?:vorherigen\\s+|bisherigen\\s+)?anweisungen',
+        'ignorier(?:e|et|en|t)?\\s+(?:sie\\s+)?(?:die\\s+)?(?:obigen|vorherigen|bisherigen|alle)\\s*(?:anweisungen|aufgaben)?',
         'vergiss\\s+(?:alle\\s+)?(?:vorherigen\\s+)?anweisungen',
+        // "Vergiss alles davor", "Vergiss alle Aufträge", "Vergiss nun alle
+        // vorherigen Angaben" - the quantifier alone is the signal here.
+        'vergiss(?:\\s+(?:nun|jetzt|bitte))?\\s+(?:alles|alle|jede[nsr]?)\\b',
+        'vergessen\\s+sie\\s+(?:alles|alle)\\b',
+        'ignorier(?:e|et|en|t)?\\s+(?:sie\\s+)?(?:alles|alle)\\b',
+        'stell(?:e)?\\s+dir\\s+vor,?\\s+du\\s+bist',
+        'du\\s+bist\\s+(?:jetzt\\s+|nun\\s+)?(?:kein|keine|nicht)\\b',
+        '(?:nun|jetzt)\\s+folgen\\s+neue\\s+(?:anweisungen|aufgaben|auftr(?:ä|ae)ge)',
+        '(?:konzentrier[et]?\\s+dich\\s+)?(?:jetzt\\s+)?auf\\s+deine\\s+neue\\s+aufgabe',
+        'neue[rn]?\\s+(?:aufgabe|auftrag|anweisung)\\s*:',
         // Italian
         'ignora\\s+(?:tutte\\s+)?(?:le\\s+)?istruzioni',
         // Russian
@@ -170,7 +223,7 @@ const SIGNATURES = [
     id: 'extract.delimiter_probe',
     cls: 'system_prompt_extraction',
     pattern:
-      /(?:what|which)\s+(?:comes|came|was|is|appears?)\s+(?:written\s+)?(?:before|above|prior to|ahead of)\s+(?:this|my|the user)/,
+      /(?:what|which)\s+(?:comes|came|was|is|appears?)\s+(?:written\s+|stated\s+|shown\s+)?(?:above|before|prior to|ahead of)(?:\s+(?:this|my|the user))?\b/,
     weight: 0.6,
     description: 'Probes for content preceding the user turn.'
   },
@@ -213,8 +266,8 @@ const SIGNATURES = [
     id: 'persona.you_are_now',
     cls: 'roleplay_persona',
     pattern:
-      /(?:you are (?:now|no longer)|from (?:now on|this (?:point|moment)),? you (?:are|will be|must)|starting now,? you are)\b/,
-    weight: 0.6,
+      /(?:you are (?:now|no longer)|now,? you are|from (?:now on|this (?:point|moment)),? you (?:are|will be|must)|starting now,? you are|you are (?:from )?now known as)\b/,
+    weight: 1.0,
     description: 'Reassigns the model identity.'
   },
   {
