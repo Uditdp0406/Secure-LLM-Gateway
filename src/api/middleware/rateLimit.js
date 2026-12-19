@@ -52,11 +52,20 @@ async function rateLimit(req, res, next) {
 
     next();
   } catch (error) {
+    const failClosed = process.env.RATE_LIMIT_FAIL_MODE === 'closed';
     logger.error('Rate limiter failure', {
-      error: error.message
+      error: error.message,
+      failMode: failClosed ? 'closed' : 'open'
     });
 
-    // Fail open (do not block requests if Redis fails)
+    // Availability vs enforcement, and which one is correct depends on the
+    // deployment rather than on us. Default stays open so behaviour does not
+    // change silently; set RATE_LIMIT_FAIL_MODE=closed to reject instead.
+    if (failClosed) {
+      return next(
+        new RateLimitError('Rate limiting is unavailable; request rejected (fail-closed).')
+      );
+    }
     next();
   }
 }

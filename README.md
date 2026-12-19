@@ -6,7 +6,7 @@ The security claims in this README are backed by a reproducible benchmark. The n
 
 ```
 npm install
-npm test                     # 121 tests, fully offline, no API keys
+npm test                     # 145 tests, fully offline, no API keys
 npm run benchmark            # catch rate and false-positive rate
 npm run benchmark:baseline   # same corpus, scored against the original guardrail
 npm run benchmark:latency    # per-call detection cost
@@ -377,7 +377,7 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 
 Honest summary of what is verified and what is not.
 
-**Verified by the test suite and benchmark:** the four detection tiers; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 121 tests, offline.
+**Verified by the test suite and benchmark:** the four detection tiers; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 145 tests, offline.
 
 **Implemented but not load-tested or run in production:** this has never served production traffic. Detection latency is measured (above), but there is no end-to-end throughput benchmark, no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no authn/authz beyond a shared key and an unrotated JWT secret. Treat it as a working research gateway, not a hardened product.
 

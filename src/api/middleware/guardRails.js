@@ -17,6 +17,7 @@
  */
 
 const { analyzeInput, analyzeContext } = require('../../security/detector');
+const { analyzeConversation } = require('../../security/conversation');
 const { ValidationError } = require('../../utils/errors');
 const config = require('../../utils/config');
 const logger = require('../../utils/logger');
@@ -40,7 +41,28 @@ function rejection(result, field) {
 function guardrails(req, res, next) {
   if (!config.security.enabled) return next();
 
-  const { prompt } = req.body || {};
+  const { prompt, messages } = req.body || {};
+
+  // When the application sends conversation history, the single prompt is not
+  // the whole attack surface: a payload can assemble across turns, and
+  // replayed assistant turns may themselves be poisoned.
+  if (Array.isArray(messages) && messages.length) {
+    const convo = analyzeConversation(messages, { requestId: req.id });
+    if (convo.verdict === 'block') {
+      return next(
+        new ValidationError('Request blocked by conversation-level guardrails.', {
+          reasons: convo.reasons,
+          flaggedTurns: convo.flaggedTurns,
+          crossTurn: convo.crossTurn ? convo.crossTurn.verdict : null
+        })
+      );
+    }
+    req.conversationSecurity = {
+      verdict: convo.verdict,
+      flaggedTurns: convo.flaggedTurns,
+      crossTurn: convo.crossTurn
+    };
+  }
 
   if (!prompt || typeof prompt !== 'string') {
     return next();

@@ -21,6 +21,7 @@
  */
 
 const config = require('../utils/config');
+const { inspectEgress } = require('./egressFilter');
 const logger = require('../utils/logger');
 const { DATA_OPEN, DATA_CLOSE } = require('./contextGuard');
 
@@ -185,6 +186,7 @@ function inspectResponse(text, opts = {}) {
 
   let output = text;
   const findings = [];
+  const egressHosts = [];
 
   const apply = (patterns, category) => {
     for (const p of patterns) {
@@ -198,6 +200,20 @@ function inspectResponse(text, opts = {}) {
       }
     }
   };
+
+  // Egress channels first: a beacon URL may carry a secret in its query
+  // string, and neutralising the channel is more useful than masking the
+  // value inside a URL that still gets fetched.
+  if (config.security.scanEgress !== false && opts.checkEgress !== false) {
+    const egress = inspectEgress(output, { requestId });
+    if (egress.findings.length) {
+      output = egress.text;
+      for (const f of egress.findings) {
+        findings.push({ id: f.id, category: 'egress', count: 1, host: f.host });
+      }
+      if (egress.hosts.length) egressHosts.push(...egress.hosts);
+    }
+  }
 
   apply(SECRET_PATTERNS, 'secret');
   apply(LEAK_PATTERNS, 'leak');
@@ -215,7 +231,8 @@ function inspectResponse(text, opts = {}) {
   }
 
   const categories = [...new Set(findings.map((f) => f.category))];
-  const hasSecretOrLeak = categories.includes('secret') || categories.includes('leak');
+  const hasSecretOrLeak =
+    categories.includes('secret') || categories.includes('leak') || categories.includes('egress');
 
   const verdict = !findings.length
     ? 'allow'
@@ -234,7 +251,22 @@ function inspectResponse(text, opts = {}) {
     });
   }
 
-  return { text: output, modified: output !== text, verdict, findings, categories };
+  return {
+    text: output,
+    modified: output !== text,
+    verdict,
+    findings,
+    categories,
+    ...(egressHosts.length ? { egressHosts: [...new Set(egressHosts)] } : {})
+  };
 }
 
-module.exports = { inspectResponse, verbatimOverlap, luhn, SECRET_PATTERNS, LEAK_PATTERNS, PII_PATTERNS };
+module.exports = {
+  inspectResponse,
+  verbatimOverlap,
+  luhn,
+  inspectEgress,
+  SECRET_PATTERNS,
+  LEAK_PATTERNS,
+  PII_PATTERNS
+};

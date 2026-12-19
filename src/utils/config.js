@@ -72,6 +72,13 @@ const config = {
     // particular fires on legitimate answers (a support bot quoting a contact
     // address), so enabling it is a deployment decision. Secret-shaped strings
     // and system-prompt leakage are always checked.
+    // Output-side egress control. Auto-fetched content (markdown images,
+    // <img>, iframes) is neutralised unless its host is listed here.
+    scanEgress: process.env.SECURITY_SCAN_EGRESS !== 'false',
+    egressAllowedHosts: (process.env.SECURITY_EGRESS_ALLOWED_HOSTS || '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
     scanPii: process.env.SECURITY_SCAN_PII === 'true',
     // Optional LLM-judge tier. OFF by default: it costs a provider call per
     // request and makes results non-deterministic, so the benchmark and the
