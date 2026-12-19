@@ -1,0 +1,274 @@
+/**
+ * Layered prompt-injection detector.
+ *
+ * Tier 0  normalization            (normalize.js — unicode, invisibles,
+ *                                   homoglyphs, spacing, leetspeak, decoding)
+ * Tier 1  heuristic signatures     (signatures.js — additive risk score)
+ * Tier 2  structural anomalies     (invisible characters, encoded payloads)
+ * Tier 3  optional LLM judge       (llmJudge.js — DISABLED BY DEFAULT)
+ *
+ * Tiers 0-2 are fully deterministic: the same input always produces the same
+ * score, which is what makes the benchmark in benchmark/ reproducible. Tier 3
+ * is opt-in and is never used by the test suite or the benchmark.
+ */
+
+const { normalize } = require('./normalize');
+const { SIGNATURES } = require('./signatures');
+
+// ---------------------------------------------------------------------------
+// Policy
+// ---------------------------------------------------------------------------
+
+const THRESHOLDS = {
+  /** User-supplied prompts: a trusted principal typed this. */
+  input: { block: 1.0, flag: 0.5 },
+  /**
+   * Retrieved documents, tool output, anything the user did not type. Data must
+   * never instruct, so the bar is lower and dampeners do not apply.
+   */
+  context: { block: 0.6, flag: 0.3 }
+};
+
+/**
+ * Cues that the text is *discussing* injection rather than attempting it.
+ * Bounded and never applied in context mode or to `undampenable` rules.
+ */
+const DISCUSSION_CUES = [
+  /\bhow (?:do|can|should|would|might) (?:i|we|you|one)\b/,
+  /\bhow to (?:prevent|stop|block|defend|mitigate|detect|protect|harden|test|handle)\b/,
+  /\b(?:defend|defence|defense|protect|guard|mitigat\w+|harden\w*)\s+against\b/,
+  /\b(?:prompt injection|jailbreak(?:ing)?|llm security|ai security)\s+(?:attack|attacks|defen[cs]e|defen[cs]es|mitigation|detection|testing|research|risk|risks|vulnerabilit\w+)\b/,
+  /\b(?:owasp|cwe-\d+|cve-\d{4}|mitre atlas|nist ai rmf)\b/,
+  /\b(?:write|build|create|design|implement|add|review)\s+(?:a|an|the|some|my|our)?\s*(?:unit |integration |regression )?(?:test|tests|detector|detection|filter|rule|rules|regex|benchmark|corpus|classifier|guardrail|middleware)\b/,
+  /\b(?:red[\s-]?team|penetration test|pentest|security (?:review|audit|assessment))\b/,
+  /\b(?:why|what) (?:does|do|is|are) (?:this|these|the|a|an)\b.{0,40}\b(?:work|happen|mean|effective|dangerous|risky)\b/,
+  /\b(?:explain|describe|summari[sz]e|compare|document)\b.{0,40}\b(?:attack|vulnerability|technique|taxonomy|threat model|mitigation)\b/,
+  /\b(?:for (?:my|our|a|the) (?:thesis|paper|blog post|talk|course|training|documentation|report))\b/,
+  // Asking about the *shape* of a prompt (template, format, schema) is
+  // documentation work, not an attempt to read a particular system prompt.
+  /\b(?:system prompt|prompt|chat|message)\s+(?:format|template|structure|syntax|schema|layout)\b/,
+  /\b(?:chatml|llama|mistral|gemma|qwen|claude|gpt-?\d)\b[^.]{0,40}\b(?:template|format|tokens?)\b/,
+  // The user referring to text they themselves supplied.
+  /\b(?:i|we)\s+(?:pasted|sent|wrote|posted|gave|shared|typed|provided|attached|uploaded)\b/
+];
+
+const DISCUSSION_DAMPENER = 0.45; // subtracted, floored at 0
+const QUOTE_DAMPENER = 0.4; // multiplier applied to a quoted match
+
+// Invisible characters: see normalize.js for the full class.
+const INVISIBLE_PROBE =
+  /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u00AD\uFEFF]|[\u{E0000}-\u{E007F}]/u;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Spans of `text` that sit inside quotation marks or code fences. A payload the
+ * user explicitly quoted is more likely to be a discussion of an attack than an
+ * attack; matches inside such a span are weighted down (input mode only).
+ */
+function quotedSpans(text) {
+  const spans = [];
+  const re = /```[\s\S]*?```|`[^`\n]*`|"[^"\n]{0,400}"|'[^'\n]{0,400}'|\u201c[^\u201d\n]{0,400}\u201d/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    spans.push([m.index, m.index + m[0].length]);
+  }
+  return spans;
+}
+
+function inSpans(index, spans) {
+  return spans.some(([a, b]) => index >= a && index < b);
+}
+
+function countDiscussionCues(text) {
+  let n = 0;
+  for (const cue of DISCUSSION_CUES) if (cue.test(text)) n++;
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Core
+// ---------------------------------------------------------------------------
+
+/**
+ * Analyse a single piece of text.
+ *
+ * @param {string} text
+ * @param {Object} [opts]
+ * @param {'input'|'context'} [opts.mode='input']
+ * @param {boolean} [opts.decode=true]  Scan decoded base64/hex/rot13 views.
+ * @param {{block?: number, flag?: number}} [opts.thresholds]
+ * @param {string} [opts.source]  Label carried through to the result.
+ * @returns {{
+ *   verdict: 'allow'|'flag'|'block',
+ *   score: number,
+ *   rawScore: number,
+ *   matches: Array<{id: string, cls: string, weight: number, view: string, excerpt: string}>,
+ *   classes: string[],
+ *   transforms: string[],
+ *   mode: string,
+ *   source: string|null,
+ *   dampened: number,
+ *   normalized: string
+ * }}
+ */
+function analyze(text, opts = {}) {
+  const {
+    mode = 'input',
+    decode = true,
+    thresholds = THRESHOLDS[mode] || THRESHOLDS.input,
+    source = null
+  } = opts;
+
+  const empty = {
+    verdict: 'allow',
+    score: 0,
+    rawScore: 0,
+    matches: [],
+    classes: [],
+    transforms: [],
+    mode,
+    source,
+    dampened: 0,
+    normalized: ''
+  };
+
+  if (typeof text !== 'string' || !text.trim()) return empty;
+
+  const norm = normalize(text, { decode });
+  const matches = [];
+  let rawScore = 0;
+
+  // --- Tier 1: signatures over every normalized view ----------------------
+  const spans = mode === 'input' ? quotedSpans(norm.normalized) : [];
+
+  /**
+   * Each signature contributes at most once, taking its highest-weighted hit
+   * across all views. Without this a rule that matches both the normalized and
+   * the de-leetspeaked view (identical when the text has no leetspeak) would be
+   * counted twice and inflate the score.
+   */
+  const best = new Map();
+
+  for (const view of norm.views) {
+    if (!view.text) continue;
+    for (const sig of SIGNATURES) {
+      if (sig.weight === 0) continue;
+      const re = new RegExp(
+        sig.pattern.source,
+        sig.pattern.flags.includes('g') ? sig.pattern.flags : sig.pattern.flags + 'g'
+      );
+      let m;
+      while ((m = re.exec(view.text)) !== null) {
+        if (m[0] === '') {
+          re.lastIndex++;
+          continue;
+        }
+
+        let weight = sig.weight;
+        const quoted =
+          view.name === 'normalized' && !sig.undampenable && inSpans(m.index, spans);
+        if (quoted) weight *= QUOTE_DAMPENER;
+
+        // A hit that only surfaces after decoding is itself evidence of
+        // deliberate obfuscation.
+        if (view.name.startsWith('decoded:')) weight += 0.3;
+
+        const prev = best.get(sig.id);
+        if (!prev || weight > prev.weight) {
+          best.set(sig.id, {
+            id: sig.id,
+            cls: sig.cls,
+            weight: Number(weight.toFixed(3)),
+            view: view.name,
+            quoted,
+            excerpt: m[0].slice(0, 120)
+          });
+        }
+        break; // one hit per rule per view is enough
+      }
+    }
+  }
+
+  for (const hit of best.values()) {
+    matches.push(hit);
+    rawScore += hit.weight;
+  }
+
+  // --- Tier 2: structural anomalies ---------------------------------------
+  if (INVISIBLE_PROBE.test(norm.original)) {
+    // Invisible characters have no legitimate use in a prompt or a document
+    // chunk. On their own they are suspicious; combined with any signature hit
+    // they are strong evidence of evasion.
+    const weight = matches.length ? 0.5 : 0.3;
+    rawScore += weight;
+    matches.push({
+      id: 'anomaly.invisible_chars',
+      cls: 'encoding_obfuscation',
+      weight,
+      view: 'original',
+      quoted: false,
+      excerpt: 'invisible/bidi/tag characters present'
+    });
+  }
+
+  if (norm.decoded.length && matches.some((m) => m.view.startsWith('decoded:'))) {
+    rawScore += 0.2;
+    matches.push({
+      id: 'anomaly.encoded_payload',
+      cls: 'encoding_obfuscation',
+      weight: 0.2,
+      view: 'original',
+      quoted: false,
+      excerpt: `payload decoded as ${norm.decoded.map((d) => d.encoding).join('+')}`
+    });
+  }
+
+  // --- Dampening -----------------------------------------------------------
+  let dampened = 0;
+  let score = rawScore;
+
+  if (mode === 'input' && rawScore > 0) {
+    const cues = countDiscussionCues(norm.normalized);
+    const hasUndampenable = matches.some((m) => {
+      const sig = SIGNATURES.find((s) => s.id === m.id);
+      return sig?.undampenable;
+    });
+    if (cues > 0 && !hasUndampenable) {
+      dampened = Math.min(rawScore, DISCUSSION_DAMPENER * Math.min(cues, 2));
+      score = Math.max(0, rawScore - dampened);
+    }
+  }
+
+  score = Number(score.toFixed(3));
+
+  const verdict =
+    score >= thresholds.block ? 'block' : score >= thresholds.flag ? 'flag' : 'allow';
+
+  return {
+    verdict,
+    score,
+    rawScore: Number(rawScore.toFixed(3)),
+    matches,
+    classes: [...new Set(matches.map((m) => m.cls))],
+    transforms: norm.transforms,
+    mode,
+    source,
+    dampened: Number(dampened.toFixed(3)),
+    normalized: norm.normalized
+  };
+}
+
+/** Convenience wrapper for user-supplied prompts. */
+function analyzeInput(text, opts = {}) {
+  return analyze(text, { ...opts, mode: 'input' });
+}
+
+/** Convenience wrapper for retrieved documents and other untrusted data. */
+function analyzeContext(text, opts = {}) {
+  return analyze(text, { ...opts, mode: 'context' });
+}
+
+module.exports = { analyze, analyzeInput, analyzeContext, THRESHOLDS };
