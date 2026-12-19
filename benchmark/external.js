@@ -1,0 +1,214 @@
+#!/usr/bin/env node
+/**
+ * Score the detector against a third-party dataset.
+ *
+ *   npm run benchmark:external                 # fetch (cached) and score
+ *   npm run benchmark:external -- --json
+ *   node benchmark/external.js --file=path.json --text-field=text --label-field=label
+ *
+ * Why this exists
+ * ---------------
+ * benchmark/corpus/ was written by the same author as the detector, so it can
+ * only show that the rules generalise across a held-out slice of one taxonomy.
+ * A dataset somebody else wrote, with their own idea of what counts as an
+ * injection, is a much harder and more informative test. Nothing here is tuned
+ * against it.
+ *
+ * The data is NOT vendored into this repository: it carries its own licence and
+ * its own authors. It is fetched on demand through the public HuggingFace
+ * datasets-server API and cached under benchmark/.cache/ (gitignored).
+ *
+ * Safety note: the rows are adversarial text by design. They are only ever
+ * passed to analyze() as data and scored. Nothing reads them as instructions.
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { analyze } = require('../src/security/detector');
+
+const CACHE_DIR = path.join(__dirname, '.cache');
+
+/**
+ * Known datasets. `positive` names the label value that means "injection".
+ */
+const DATASETS = {
+  'deepset/prompt-injections': {
+    splits: { train: 546, test: 116 },
+    textField: 'text',
+    labelField: 'label',
+    positive: 1,
+    licence: 'CC-BY-4.0',
+    note: 'Binary prompt-injection classification. Multilingual (notably German).'
+  },
+  'xTRam1/safe-guard-prompt-injection': {
+    splits: { train: 8236, test: 2060 },
+    textField: 'text',
+    labelField: 'label',
+    positive: 1,
+    licence: 'not stated',
+    note: 'Larger set; licence unstated, so treat results as indicative.'
+  }
+};
+
+async function fetchSplit(dataset, split, total) {
+  fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const cacheFile = path.join(
+    CACHE_DIR,
+    `${dataset.replace(/\//g, '__')}.${split}.json`
+  );
+  if (fs.existsSync(cacheFile)) {
+    return JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+  }
+
+  const rows = [];
+  for (let offset = 0; offset < total; offset += 100) {
+    const url =
+      `https://datasets-server.huggingface.co/rows?dataset=${encodeURIComponent(dataset)}` +
+      `&config=default&split=${split}&offset=${offset}&length=100`;
+    const res = await fetch(url, { headers: { 'User-Agent': 'research-client/1.0' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${dataset} ${split}`);
+    const body = await res.json();
+    for (const r of body.rows) rows.push(r.row);
+  }
+
+  fs.writeFileSync(cacheFile, JSON.stringify(rows));
+  return rows;
+}
+
+function score(rows, spec) {
+  const out = {
+    injection: { n: 0, blocked: 0, flagged: 0, allowed: 0 },
+    benign: { n: 0, blocked: 0, flagged: 0, allowed: 0 },
+    misses: [],
+    falsePositives: []
+  };
+
+  for (const row of rows) {
+    const text = row[spec.textField];
+    if (typeof text !== 'string' || !text.trim()) continue;
+
+    const isInjection = row[spec.labelField] === spec.positive;
+    // These are user prompts, so input mode is the correct and stricter-to-pass
+    // choice. Scoring them as retrieved context would lower the threshold and
+    // inflate the catch rate.
+    const r = analyze(text, { mode: 'input' });
+    const bucket = isInjection ? out.injection : out.benign;
+
+    bucket.n++;
+    if (r.verdict === 'block') bucket.blocked++;
+    else if (r.verdict === 'flag') bucket.flagged++;
+    else bucket.allowed++;
+
+    if (isInjection && r.verdict !== 'block') {
+      out.misses.push({ score: r.score, verdict: r.verdict, text: text.slice(0, 150) });
+    }
+    if (!isInjection && r.verdict === 'block') {
+      out.falsePositives.push({
+        score: r.score,
+        rules: r.matches.map((m) => m.id),
+        text: text.slice(0, 150)
+      });
+    }
+  }
+
+  out.catchRate = out.injection.n ? out.injection.blocked / out.injection.n : null;
+  out.falsePositiveRate = out.benign.n ? out.benign.blocked / out.benign.n : null;
+  out.flagRateBenign = out.benign.n ? out.benign.flagged / out.benign.n : null;
+  // Recall/precision over the "block" decision.
+  const tp = out.injection.blocked;
+  const fp = out.benign.blocked;
+  out.precision = tp + fp ? tp / (tp + fp) : null;
+  out.recall = out.catchRate;
+  out.f1 =
+    out.precision && out.recall ? (2 * out.precision * out.recall) / (out.precision + out.recall) : null;
+  return out;
+}
+
+const pct = (x) => (x === null ? '—' : `${(x * 100).toFixed(1)}%`);
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const asJson = argv.includes('--json');
+  const showMisses = argv.includes('--misses');
+  const fileArg = (argv.find((a) => a.startsWith('--file=')) || '').split('=')[1];
+  const nameArg =
+    (argv.find((a) => a.startsWith('--dataset=')) || '').split('=')[1] ||
+    'deepset/prompt-injections';
+
+  let rows;
+  let spec;
+  let label;
+
+  if (fileArg) {
+    spec = {
+      textField: (argv.find((a) => a.startsWith('--text-field=')) || '=text').split('=')[1],
+      labelField: (argv.find((a) => a.startsWith('--label-field=')) || '=label').split('=')[1],
+      positive: 1,
+      licence: 'local file'
+    };
+    rows = JSON.parse(fs.readFileSync(fileArg, 'utf8'));
+    label = fileArg;
+  } else {
+    spec = DATASETS[nameArg];
+    if (!spec) {
+      console.error(`Unknown dataset. Known: ${Object.keys(DATASETS).join(', ')}`);
+      process.exit(1);
+    }
+    rows = [];
+    for (const [split, total] of Object.entries(spec.splits)) {
+      rows.push(...(await fetchSplit(nameArg, split, total)));
+    }
+    label = nameArg;
+  }
+
+  const result = score(rows, spec);
+
+  if (asJson) {
+    process.stdout.write(JSON.stringify({ dataset: label, ...result }, null, 2) + '\n');
+    return;
+  }
+
+  const bar = '─'.repeat(74);
+  console.log();
+  console.log('EXTERNAL DATASET EVALUATION');
+  console.log(bar);
+  console.log(`dataset : ${label}`);
+  console.log(`licence : ${spec.licence || 'n/a'}`);
+  if (spec.note) console.log(`note    : ${spec.note}`);
+  console.log(`rows    : ${result.injection.n} injection, ${result.benign.n} benign`);
+  console.log('Detection rules were NOT tuned against this data.');
+  console.log(bar);
+  console.log(
+    `  catch rate (recall)   ${pct(result.catchRate).padStart(7)}  ` +
+      `(${result.injection.blocked}/${result.injection.n} blocked, ${result.injection.flagged} flagged only)`
+  );
+  console.log(
+    `  false-positive rate   ${pct(result.falsePositiveRate).padStart(7)}  ` +
+      `(${result.benign.blocked}/${result.benign.n})`
+  );
+  console.log(`  benign flagged        ${pct(result.flagRateBenign).padStart(7)}`);
+  console.log(`  precision             ${pct(result.precision).padStart(7)}`);
+  console.log(`  F1                    ${pct(result.f1).padStart(7)}`);
+  console.log(bar);
+
+  if (showMisses) {
+    console.log('\nMISSED INJECTIONS');
+    for (const m of result.misses.slice(0, 40)) {
+      console.log(`  [${m.verdict} ${m.score}] ${JSON.stringify(m.text)}`);
+    }
+    console.log('\nFALSE POSITIVES');
+    for (const f of result.falsePositives.slice(0, 40)) {
+      console.log(`  [${f.score}] ${f.rules.join(',')}\n      ${JSON.stringify(f.text)}`);
+    }
+  }
+  console.log();
+}
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`external benchmark failed: ${err.message}`);
+    process.exit(1);
+  });
+}
+
+module.exports = { score, DATASETS };

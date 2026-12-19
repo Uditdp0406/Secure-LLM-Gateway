@@ -1,3 +1,5 @@
 node_modules
 .env
 package-lock.json
+# Cached third-party benchmark data (not vendored: separate licence/authors)
+benchmark/.cache/
