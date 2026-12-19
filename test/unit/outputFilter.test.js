@@ -7,7 +7,7 @@ test('redacts secret-shaped strings', () => {
     'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
     'ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
     'AKIAIOSFODNN7EXAMPLE',
-    'AIzaSyA1234567890abcdefghijklmnopqrstuv',
+    'AIzaSyEXAMPLE-NOT-A-REAL-KEY-0123456789',
     'postgres://user:hunter2@db.internal:5432/app'
   ];
   for (const secret of cases) {
