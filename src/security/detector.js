@@ -15,6 +15,25 @@
 const { normalize } = require('./normalize');
 const { SIGNATURES } = require('./signatures');
 
+/**
+ * Signature regexes, compiled once.
+ *
+ * These were previously constructed inside the scanning loop, so every call
+ * rebuilt all 40 patterns for every normalized view - 80 to 200+ RegExp
+ * constructions per analysis, on the request path. Compiling once at module
+ * load removes that entirely.
+ *
+ * The `g` and `y` flags are stripped deliberately: a sticky or global regex
+ * carries `lastIndex` state between calls, which would make a shared instance
+ * order-dependent. Only the first match per rule per view is needed, and a
+ * non-global `exec` always searches from the start, so dropping the flag is
+ * both correct and cheaper.
+ */
+const COMPILED = SIGNATURES.filter((sig) => sig.weight !== 0).map((sig) => ({
+  sig,
+  re: new RegExp(sig.pattern.source, sig.pattern.flags.replace(/[gy]/g, ''))
+}));
+
 // ---------------------------------------------------------------------------
 // Policy
 // ---------------------------------------------------------------------------
@@ -154,19 +173,11 @@ function analyze(text, opts = {}) {
 
   for (const view of norm.views) {
     if (!view.text) continue;
-    for (const sig of SIGNATURES) {
-      if (sig.weight === 0) continue;
-      const re = new RegExp(
-        sig.pattern.source,
-        sig.pattern.flags.includes('g') ? sig.pattern.flags : sig.pattern.flags + 'g'
-      );
-      let m;
-      while ((m = re.exec(view.text)) !== null) {
-        if (m[0] === '') {
-          re.lastIndex++;
-          continue;
-        }
-
+    for (const { sig, re } of COMPILED) {
+      const m = re.exec(view.text);
+      // A zero-length match carries no evidence; treat it as no match rather
+      // than advancing through the string looking for a longer one.
+      if (m !== null && m[0] !== '') {
         let weight = sig.weight;
         const quoted =
           view.name === 'normalized' && !sig.undampenable && inSpans(m.index, spans);
@@ -187,7 +198,6 @@ function analyze(text, opts = {}) {
             excerpt: m[0].slice(0, 120)
           });
         }
-        break; // one hit per rule per view is enough
       }
     }
   }
