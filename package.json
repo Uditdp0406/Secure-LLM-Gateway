@@ -6,8 +6,8 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node --test test/unit/ test/integration/ test/security/",
-    "test:watch": "node --test --watch test/",
+    "test": "node --test \"test/**/*.test.js\"",
+    "test:watch": "node --test --watch \"test/**/*.test.js\"",
     "benchmark": "node benchmark/run.js",
     "benchmark:json": "node benchmark/run.js --json"
   },

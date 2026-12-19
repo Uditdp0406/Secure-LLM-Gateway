@@ -56,6 +56,7 @@ const SPOTLIGHT_HEADER = [
  * are kept, so that residual markup cannot act as a delimiter.
  */
 function neutralize(text) {
+  if (typeof text !== 'string') return '';
   return stripInvisible(text)
     // Chat-template and role markers.
     .replace(/<\|([^|>]{0,32})\|>/g, '[tag:$1]')
@@ -107,6 +108,11 @@ function filterChunks(chunks = [], meta = {}) {
   const dropped = [];
 
   for (const chunk of chunks) {
+    // A chunk with no usable text contributes nothing and must not throw:
+    // the vector store is written to by the ingestion route and, in some
+    // deployments, by batch jobs outside this process.
+    if (typeof chunk?.content !== 'string' || !chunk.content.trim()) continue;
+
     const inspection = inspectChunk(chunk);
     inspections.push(inspection);
 
