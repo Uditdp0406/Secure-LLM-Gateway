@@ -68,6 +68,11 @@ const config = {
     scanResponses: process.env.SECURITY_SCAN_RESPONSES !== 'false',
     // Redact rather than reject when a response trips the output filter.
     redactResponses: process.env.SECURITY_REDACT_RESPONSES !== 'false',
+    // PII redaction in responses. OFF by default: the email pattern in
+    // particular fires on legitimate answers (a support bot quoting a contact
+    // address), so enabling it is a deployment decision. Secret-shaped strings
+    // and system-prompt leakage are always checked.
+    scanPii: process.env.SECURITY_SCAN_PII === 'true',
     // Optional LLM-judge tier. OFF by default: it costs a provider call per
     // request and makes results non-deterministic, so the benchmark and the
     // test suite never use it.

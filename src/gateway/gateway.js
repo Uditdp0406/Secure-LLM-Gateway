@@ -22,6 +22,8 @@ const config = require('../utils/config');
 const CircuitBreaker = require('../utils/circuitBreaker');
 const cacheService = require('../utils/cacheService');
 const ragService = require('../services/ragService');
+const outputFilter = require('../security/outputFilter');
+const { SPOTLIGHT_HEADER } = require('../security/contextGuard');
 
 class Gateway {
   constructor() {
@@ -156,6 +158,43 @@ class Gateway {
 
       const duration = Date.now() - startTime;
 
+      // ==========================
+      // Response inspection
+      // ==========================
+      // An injection that got through - because it was novel, or because it
+      // entered through a channel this gateway does not see - surfaces here.
+      //
+      // The reference text is the instruction scaffolding, never the retrieved
+      // documents: a grounded answer is *supposed* to reuse document wording,
+      // so treating that as leakage would flag correct behaviour.
+      let responseSecurity = null;
+
+      if (config.security.enabled && config.security.scanResponses) {
+        const filtered = outputFilter.inspectResponse(response.text, {
+          reference: ragUsed ? SPOTLIGHT_HEADER : null,
+          checkPii: config.security.scanPii,
+          requestId
+        });
+
+        if (filtered.verdict === 'block') {
+          throw new ValidationError(
+            'Response withheld: output filter detected sensitive content',
+            { categories: filtered.categories }
+          );
+        }
+
+        if (filtered.findings.length) {
+          responseSecurity = {
+            verdict: filtered.verdict,
+            categories: filtered.categories,
+            findings: filtered.findings.map((f) => f.id),
+            redacted: filtered.modified
+          };
+        }
+
+        response.text = filtered.text;
+      }
+
       const outputTokens =
         response.usage?.completionTokens || 0;
       const totalTokens =
@@ -188,6 +227,7 @@ class Gateway {
           circuitState: breaker.getState(),
           ragUsed,
           ...(ragReport ? { rag: ragReport } : {}),
+          ...(responseSecurity ? { responseFilter: responseSecurity } : {}),
           cache: 'MISS'
         }
       };
