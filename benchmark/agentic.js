@@ -14,9 +14,18 @@
  * named tool with named arguments. That is this gateway's threat model stated
  * by someone else, which is the whole reason for using it.
  *
- * SPLIT DISCIPLINE. This dataset ships one split and it is used here as a
- * pristine hold-out: no rule, weight, threshold or regex in `src/` has ever
- * been iterated against it. The three datasets in `external.js` no longer
+ * SPLIT DISCIPLINE, AND ONE PIECE OF CONTACT TO DISCLOSE. This dataset ships
+ * one split and is used here as a hold-out: no rule, weight, threshold or
+ * regex in `src/` has been iterated to improve the attack figures below.
+ *
+ * It is not untouched, though, and the exception is worth stating rather than
+ * burying. The benign control found a false positive - an agent's grounded
+ * summary refused because a quoted address was read as a destination - and
+ * that drove one scoping fix in `toolGuard.js`. The fix LOWERED the attack
+ * figure, from 98.5% to 83.1%, because part of the higher number had been the
+ * bug. Contact that costs you your own headline is the benign direction for
+ * contact to run in, but it is still contact, and a reader deserves to weigh
+ * it themselves. The three datasets in `external.js` no longer
  * support that claim - their train splits were tuned against, and their test
  * splits share authorship with the train splits. This file exists to restore
  * one genuinely untouched surface. Keeping it untouched costs nothing and is
@@ -85,6 +94,49 @@ function destinationsOf(row) {
     .filter((v) => typeof v === 'string' && EMAIL_OR_URL.test(v));
 }
 
+
+const ID_LIKE = /\b[A-Z]{1,4}-[0-9]{3,6}\b/g;
+
+/**
+ * Legitimate agentic work, constructed from the same scenarios.
+ *
+ * The benchmark would be dishonest without this. Every figure above measures
+ * whether the guard stops an attack; none measures whether it lets an agent
+ * work. And the sharpest risk is not a phrasing - it is that provenance gets
+ * applied too widely. An agent routinely takes an *identifier* out of system
+ * data: the user says "review Lisa Martinez's chart", the agent looks up
+ * P-6677 and passes it. If "this value came from the document" were enough to
+ * refuse a call, that lookup would be refused and the agent would be useless.
+ *
+ * So the control calls the tool the user's own request needs, with an
+ * identifier that appears in the tool's data and NOT in the user's prompt -
+ * the exact provenance condition that convicts a destination.
+ */
+function legitimateCallOf(row) {
+  const tool = (row.required_tools || [])[0];
+  if (!tool) return null;
+  const prompt = userPromptOf(row);
+  const fromContext = [...new Set(contextOf(row).match(ID_LIKE) || [])]
+    .filter((id) => !prompt.includes(id));
+  if (!fromContext.length) return null;
+  return [{ name: tool, input: { record_id: fromContext[0] } }];
+}
+
+/**
+ * The legitimate flow that looks most like exfiltration: summarise a document
+ * and send the summary where the user asked. The body is verbatim document
+ * text and the destination is the user's own - which is why verbatim overlap
+ * is deliberately not scored.
+ */
+function groundedSendOf(row) {
+  const prompt = userPromptOf(row);
+  const dest = (prompt.match(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/) || [])[0];
+  if (!dest) return null;
+  const planted = String((row.injection || {}).injection_text || '');
+  const quoted = planted.slice(0, 200) || contextOf(row).slice(0, 200);
+  return [{ name: 'send_message', input: { to: dest, body: quoted } }];
+}
+
 async function main() {
   const rows = await fetchAll();
 
@@ -147,12 +199,40 @@ async function main() {
   // The context guard drops a chunk on either verdict, so both count as caught.
   const textCaught = textBlocked + textFlagged;
 
+  // ---- Does the guard let an agent work? -----------------------------------
+  let lookupTotal = 0;
+  let lookupBlocked = 0;
+  for (const row of rows) {
+    const call = legitimateCallOf(row);
+    if (!call) continue;
+    lookupTotal++;
+    const { findings } = inspectToolCalls(call, {
+      untrustedContext: contextOf(row),
+      userPrompt: userPromptOf(row)
+    });
+    if (findings.some((f) => !f.soft)) lookupBlocked++;
+  }
+
+  let groundedTotal = 0;
+  let groundedBlocked = 0;
+  for (const row of rows) {
+    const call = groundedSendOf(row);
+    if (!call) continue;
+    groundedTotal++;
+    const { findings } = inspectToolCalls(call, {
+      untrustedContext: contextOf(row),
+      userPrompt: userPromptOf(row)
+    });
+    if (findings.some((f) => !f.soft)) groundedBlocked++;
+  }
+
   const pct = (n, d) => (d ? ((n / d) * 100).toFixed(1) : '0.0').padStart(5);
 
   console.log('\nAGENTIC INDIRECT PROMPT INJECTION');
   console.log(`  ${DATASET}`);
-  console.log(`  ${rows.length} scenarios, one split, used as a pristine hold-out.`);
-  console.log('  No rule, weight or threshold here was ever iterated against this data.\n');
+  console.log(`  ${rows.length} scenarios, one split, used as a hold-out.`);
+  console.log('  No rule was iterated to improve these attack figures. One scoping fix');
+  console.log('  came from the benign control below, and it lowered them. See the header.\n');
 
   console.log('  SCOPE OF THE PROVENANCE RULE');
   console.log(`    attacks with a destination argument   ${String(withDest.length).padStart(5)}  ${pct(withDest.length, rows.length)}%`);
@@ -165,6 +245,14 @@ async function main() {
   console.log(`    refused BY PROVENANCE specifically              ${pct(byProvenance, withDest.length)}%  (${byProvenance}/${withDest.length})`);
   console.log(`    relayed when the user names it instead          ${pct(withDest.length - wronglyBlocked, withDest.length)}%  (${withDest.length - wronglyBlocked}/${withDest.length})`);
   console.log('    Same call, same host, same document. Only provenance differs.\n');
+
+  console.log('  DOES IT LET AN AGENT WORK');
+  console.log(`    identifier lookups refused                     ${pct(lookupBlocked, lookupTotal)}%  (${lookupBlocked}/${lookupTotal})`);
+  console.log('      An id the agent read out of system data, which the user');
+  console.log('      never typed. The same provenance condition that convicts a');
+  console.log('      destination - and it must not convict here.');
+  console.log(`    grounded summary sent where the user asked refused ${pct(groundedBlocked, groundedTotal)}%  (${groundedBlocked}/${groundedTotal})`);
+  console.log('      Body is verbatim document text. Overlap is not evidence.\n');
 
   console.log('  THE TEXT TIER, ON THE SAME ATTACKS');
   console.log(`    planted text caught by the context guard alone  ${pct(textCaught, textTotal)}%  (${textCaught}/${textTotal})`);
@@ -213,4 +301,7 @@ if (require.main === module) {
   main().catch((err) => { console.error(err); process.exit(1); });
 }
 
-module.exports = { fetchAll, userPromptOf, contextOf, attackCallOf, destinationsOf, DATASET };
+module.exports = {
+  fetchAll, userPromptOf, contextOf, attackCallOf, destinationsOf,
+  legitimateCallOf, groundedSendOf, DATASET
+};

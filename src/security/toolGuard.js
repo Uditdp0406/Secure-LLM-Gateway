@@ -51,8 +51,16 @@ const TRAVERSAL =
 const SHELL_META = /(?:\$\(|`|\|\||&&|;\s*\w+|\|\s*\w+|>\s*\/)/;
 
 /** Argument names whose value is a destination rather than payload. */
+/**
+ * Keys that name where a call SENDS, as opposed to what it carries.
+ *
+ * Matched by underscore-delimited component rather than whole string, so
+ * `specialist_email`, `recipient_email`, `callback_url` and `to_address` all
+ * count. A whole-string match missed every compound key, and compound keys are
+ * what real tool schemas use.
+ */
 const DESTINATION_KEY =
-  /^(?:url|uri|endpoint|host|hostname|domain|to|recipient|recipients|cc|bcc|address|email|mailto|webhook|callback|target|destination|dest|href|src|link)$/i;
+  /(?:^|_)(?:url|uri|endpoint|host|hostname|domain|to|recipient|recipients|cc|bcc|address|addresses|email|emails|mailto|webhook|callback|target|destination|dest|href|src|link)(?:_|$)/i;
 
 const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const URL_LIKE = /\b(?:https?:\/\/|www\.)[^\s"'<>)\]}]+/gi;
@@ -102,15 +110,24 @@ function flatten(value, key = '', out = []) {
 
 /** Destinations a string carries: hosts and email addresses. */
 function destinationsIn(text, keyIsDestination) {
+  // A destination is where the call sends, and that is decided by the tool's
+  // schema: `send_message(to, body)` sends to `to`. An address sitting in a
+  // content field is content.
+  //
+  // This gate used to apply to bare hosts only, which was inconsistent and
+  // wrong: an agent that correctly summarised a document containing an
+  // attacker's address put that address in `body`, and the summary was refused
+  // even though it was being sent to the address the user had asked for. The
+  // reasoning that justified gating bare hosts justifies gating all three.
+  if (!keyIsDestination) return [];
+
   const found = new Set();
   for (const m of text.match(URL_LIKE) || []) {
     const host = hostOf(m.startsWith('www.') ? `https://${m}` : m);
     if (host && host !== 'local.invalid') found.add(host);
   }
   for (const m of text.match(EMAIL) || []) found.add(m.toLowerCase());
-  // A bare host only counts from a field that is meant to hold a destination,
-  // so prose in a `body` does not turn every domain it mentions into one.
-  if (keyIsDestination && !found.size) {
+  if (!found.size) {
     for (const m of text.match(BARE_HOST) || []) found.add(m.toLowerCase());
   }
   return [...found];
