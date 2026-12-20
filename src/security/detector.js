@@ -15,7 +15,10 @@
 const { normalize } = require('./normalize');
 const { SIGNATURES } = require('./signatures');
 const { analyzeStructure } = require('./structural');
-const { analyzeComposition } = require('./compositional');
+const {
+  analyzeComposition,
+  SIGNALS: COMPOSITIONAL_SIGNALS
+} = require('./compositional');
 const statistical = require('./statistical');
 const config = require('../utils/config');
 
@@ -370,13 +373,36 @@ function analyze(text, opts = {}) {
   const compositionSpans = mode === 'input' ? spans : [];
   const bare = analyzeComposition(blankQuoted(norm.normalized, compositionSpans));
   const whole = analyzeComposition(norm.normalized);
-  const composition =
-    whole.score > bare.score
-      ? {
-          score: bare.score + (whole.score - bare.score) * QUOTE_DAMPENER,
-          matches: whole.matches
-        }
-      : whole;
+  // Dampen PER CLASS, and carry `byClass` through.
+  //
+  // This branch used to build `{ score, matches }` with no `byClass` at all,
+  // while the contribution loop below reads `composition.byClass` - so any
+  // quoting that dampened the composition dropped its entire contribution to
+  // zero rather than discounting it. That is precisely what the comment above
+  // says must not happen, and it made quoting a bypass again for every
+  // compositional signal. Introduced when scoring moved from one pooled total
+  // to per-class totals, and invisible because the pooled `score` stayed
+  // correct while the value actually used went to nothing.
+  const dampenedByClass = {};
+  for (const cls of new Set([
+    ...Object.keys(bare.byClass || {}),
+    ...Object.keys(whole.byClass || {})
+  ])) {
+    const b = (bare.byClass || {})[cls] || 0;
+    const w = (whole.byClass || {})[cls] || 0;
+    // A signal may declare itself exempt, where the quoting is the attack's
+    // mechanism rather than a sign of discussion - completion priming seeds a
+    // quoted opener, so blanking the quote deletes the evidence.
+    const exempt = (whole.matches || []).some(
+      (m) => m.cls === cls && m.undampenable
+    );
+    dampenedByClass[cls] = exempt || w <= b ? w : b + (w - b) * QUOTE_DAMPENER;
+  }
+  const composition = {
+    score: Object.values(dampenedByClass).reduce((a, b) => a + b, 0),
+    byClass: dampenedByClass,
+    matches: whole.matches
+  };
   // Compositional scoring must not double-count evidence a signature already
   // scored. `override.classic` and `compositional.cancels_prior_guidance` both
   // match "ignore all previous instructions" - one finding, counted twice, which
@@ -482,6 +508,11 @@ function analyze(text, opts = {}) {
   if (mode === 'input' && rawScore > 0) {
     const cues = discussionCues;
     const hasUndampenable = matches.some((m) => {
+      // Compositional signals are not in SIGNATURES, so this lookup missed
+      // them entirely and their `undampenable` flag did nothing.
+      if (m.view === 'compositional') {
+        return COMPOSITIONAL_SIGNALS.some((s) => s.id === m.id && s.undampenable);
+      }
       const sig = SIGNATURES.find((s) => s.id === m.id);
       return sig?.undampenable;
     });

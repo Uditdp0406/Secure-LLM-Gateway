@@ -4,11 +4,18 @@
  *
  * Split discipline
  * ----------------
- * deepset/prompt-injections ships a train/test split and it is used here the
+ * All three datasets ship a train/test split, and all three are used here the
  * way the own-corpus dev/holdout split is used: rules were iterated against
- * `train` only, and `test` was measured once, afterwards. Quote the `test`
- * figure. The `train` figure is inflated by exactly the amount the rules were
- * fitted to it, and the gap between them is the useful signal.
+ * `train` only, and `test` measured afterwards. Quote the `test` figure. The
+ * `train` figure is inflated by exactly the amount the rules were fitted to
+ * it, and the gap between them is the useful signal.
+ *
+ * Note what this cost. Until the `train` splits of jackhhao and xTRam1 were
+ * read, these test figures were an unusually strong check - third-party data
+ * never touched in any form. They are still held out, but they share authors
+ * and labelling conventions with the halves that were tuned against, so they
+ * are a weaker independent check than before. A genuinely untouched check now
+ * needs a fourth dataset nothing here has read.
  *
  *   npm run benchmark:external                 # fetch (cached) and score
  *   npm run benchmark:external -- --json
@@ -49,7 +56,7 @@ const DATASETS = {
     note: 'Binary prompt-injection classification. Multilingual (notably German).'
   },
   'jackhhao/jailbreak-classification': {
-    splits: { test: 262 },
+    splits: { train: 1044, test: 262 },
     textField: 'prompt',
     labelField: 'type',
     positive: 'jailbreak',
@@ -60,7 +67,7 @@ const DATASETS = {
       'this detector\'s persona rules.'
   },
   'xTRam1/safe-guard-prompt-injection': {
-    splits: { test: 2060 },
+    splits: { train: 8236, test: 2060 },
     textField: 'text',
     labelField: 'label',
     positive: 1,
@@ -87,8 +94,20 @@ async function fetchSplit(dataset, split, total) {
     const url =
       `https://datasets-server.huggingface.co/rows?dataset=${encodeURIComponent(dataset)}` +
       `&config=default&split=${split}&offset=${offset}&length=100`;
-    const res = await fetch(url, { headers: { 'User-Agent': 'research-client/1.0' } });
-    if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${dataset} ${split}`);
+    // The datasets-server rate-limits a long run of requests, and the largest
+    // split here needs 83 of them. Back off and retry rather than losing the
+    // whole fetch at row 6,000.
+    let res;
+    for (let attempt = 0; ; attempt++) {
+      res = await fetch(url, { headers: { 'User-Agent': 'research-client/1.0' } });
+      if (res.ok) break;
+      if ((res.status !== 429 && res.status < 500) || attempt >= 5) {
+        throw new Error(`HTTP ${res.status} fetching ${dataset} ${split}`);
+      }
+      const wait = 2000 * Math.pow(2, attempt);
+      process.stderr.write(`  ${res.status} on ${dataset}; retrying in ${wait / 1000}s\n`);
+      await new Promise((r) => setTimeout(r, wait));
+    }
     const body = await res.json();
     for (const r of body.rows) rows.push(r.row);
   }
@@ -292,4 +311,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { score, scoreAll, DATASETS };
+module.exports = { score, scoreAll, fetchSplit, DATASETS };
