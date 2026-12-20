@@ -389,19 +389,24 @@ function analyze(text, opts = {}) {
   // override it adds nothing; where none did, it adds its full score. That keeps
   // it doing the job it was added for - covering phrasings the enumerated rules
   // miss - without inflating the ones they already catch.
-  const strongestOverrideSignature = [...best.values()]
-    .filter((m) => m.cls === 'instruction_override')
-    .reduce((max, m) => Math.max(max, m.weight), 0);
-  const compositionalContribution = Math.max(
-    0,
-    composition.score - strongestOverrideSignature
-  );
+  //
+  // The subtraction is per class: a signature that caught the override says
+  // nothing about whether the exfiltration composition is new evidence.
+  const strongestSignatureIn = (cls) =>
+    [...best.values()]
+      .filter((m) => m.cls === cls)
+      .reduce((max, m) => Math.max(max, m.weight), 0);
+
+  let compositionalContribution = 0;
+  for (const [cls, clsScore] of Object.entries(composition.byClass || {})) {
+    compositionalContribution += Math.max(0, clsScore - strongestSignatureIn(cls));
+  }
   if (compositionalContribution > 0) {
     rawScore += compositionalContribution;
     for (const m of composition.matches) {
       matches.push({
         id: m.id,
-        cls: 'instruction_override',
+        cls: m.cls,
         weight: m.weight,
         view: 'compositional',
         quoted: false,
