@@ -19,6 +19,7 @@
  */
 
 const { analyze } = require('../src/security/detector');
+const { SIGNALS } = require('../src/security/compositional');
 const { SIGNATURES } = require('../src/security/signatures');
 
 const SAMPLES = [
@@ -165,7 +166,7 @@ function main() {
   );
   console.log(
     `Median pass of ${repeats}. Full pipeline: normalize -> ${SIGNATURES.length} signatures ` +
-      '-> register model -> score.'
+      `-> ${SIGNALS.length} compositional signals -> register model -> score.`
   );
   console.log(bar);
   console.log(
