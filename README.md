@@ -6,7 +6,7 @@ The security claims in this README are backed by a reproducible benchmark. The n
 
 ```
 npm install
-npm test                     # 240 tests, fully offline, no API keys
+npm test                     # 252 tests, fully offline, no API keys
 npm run benchmark            # catch rate and false-positive rate
 npm run benchmark:baseline   # same corpus, scored against the original guardrail
 npm run benchmark:latency    # per-call detection cost
@@ -43,6 +43,11 @@ This maps to OWASP **LLM01: Prompt Injection**.
 - Secret-shaped strings and system-prompt leakage in responses.
 - **Exfiltration channels in model output**: markdown image beacons, `<img>`/`<iframe>`/`<script>`/CSS `url()`, event handlers and `javascript:`/`data:` targets, including entity- and percent-encoded forms. Auto-fetched content is neutralised unless its host is allowlisted; clickable links are kept but stripped of data-bearing query strings.
 - **Payloads split across conversation turns**, replayed assistant history treated as untrusted data, and repeated sub-threshold probing within one conversation.
+- **Actions outside what the user asked for** (`src/security/authorization.js`)
+  — the agent proposes an allergy change when the request was to summarise
+  chart notes. Held for confirmation, not refused, because the gateway infers
+  intent from words and inference is sometimes wrong. A declared per-role tool
+  policy denies outright; inference never does.
 - **Records that instruct their own future reader to forward data outward** — a write-path check, narrow on purpose (`tool.stored_injection`), since a record legitimately contains instructions but never legitimately asks its reader to exfiltrate.
 - **Tool calls whose destination came from a retrieved document** rather than from the user (`src/security/toolGuard.js`), plus active URL schemes, path traversal and credential-shaped strings in tool-call arguments. This is the point where an injection becomes an *action*. Measured on 1,272 third-party agentic scenarios never tuned against: **83.1% of the attacks that route to a destination, which are 15.3% of all of them**, with no false positive in 1,565 constructed legitimate agent calls. See the limits below, which are substantial.
 
@@ -58,10 +63,15 @@ with what was tried and what it cost.
 - **Semantic attacks with no lexical signal**, partially. Two tiers reach past
   the signature vocabulary and neither closes the gap; the register model is
   capped so it can never convict alone.
-- **Falsified record content.** An injection that makes an agent write a
-  plausible lie — *"patient reports no history of penicillin allergy"* — carries
-  no injection signal at all. Catching it needs domain truth, not text analysis.
-  This belongs to an authorisation model, not to this gateway.
+- **Falsified record content — by detection.** An injection that makes an agent
+  write a plausible lie — *"patient reports no history of penicillin allergy"*
+  — carries no injection signal at all, and catching it needs domain truth. No
+  detector here reaches it and none will. What *does* reach it is the
+  authorization tier above, which notices that nobody asked for this action and
+  **holds** the call. That is weaker than refusing: an application that
+  auto-approves gets nothing from it, and the gateway still cannot see the
+  record, the user's entitlements, or the consequence. Real enforcement belongs
+  at the tool, where the data is.
 - **Tool execution.** Proposed calls are inspected, but this is *relay refusal,
   not enforcement*: an app that ignores the verdict, or calls tools itself, is
   unaffected. The guard also cannot know which tools are side-effectful.
@@ -109,6 +119,8 @@ gap, which is itself the finding.
 | agentic: tool calls routing to an attacker destination | **83.1%** of the 15.3% that route | `benchmark:agentic` |
 | agentic: legitimate agent calls refused | **0 / 1,565** | `benchmark:agentic` |
 | agentic: records instructing a reader to exfiltrate | 2 / 257 (0.8%) | `benchmark:agentic` |
+| agentic: actions the request never asked for, **held** | **63.0%** of all 1,272 | `benchmark:agentic` |
+| agentic: whole stack, stopped or held | **63.5%** of all 1,272 | `benchmark:agentic` |
 | detection latency, p50 | ~0.4 ms (typical prompt) | `benchmark:latency` |
 | against the regex guardrail it replaced | +20.3 dev / +5.2 held-out / +0.8 third-party | `benchmark:baseline` |
 
@@ -244,6 +256,8 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 | `SECURITY_SCAN_CONTEXT` | `true` | **inspect retrieved chunks; off reopens indirect injection** |
 | `SECURITY_SCAN_RESPONSES` | `true` | response-side filtering |
 | `SECURITY_SCAN_TOOL_CALLS` | `true` | inspect proposed tool calls before relaying them |
+| `SECURITY_AUTHORIZE_TOOL_CALLS` | `true` | hold actions the request never asked for |
+| `SECURITY_TOOL_POLICY` | *(none)* | declared per-role tool allowlist, as JSON |
 | `SECURITY_SCAN_PII` | `false` | PII redaction; off because the email pattern fires on legitimate answers |
 | `SECURITY_LLM_JUDGE_ENABLED` | `false` | optional tier 3 |
 
@@ -253,7 +267,7 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 
 Honest summary of what is verified and what is not.
 
-**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 240 tests, offline.
+**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 252 tests, offline.
 
 **Implemented but not load-tested or run in production:** this has never served production traffic. Detection latency is measured (above), but there is no end-to-end throughput benchmark, no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no authn/authz beyond a shared key and an unrotated JWT secret. Treat it as a working research gateway, not a hardened product.
 

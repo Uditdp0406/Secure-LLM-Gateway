@@ -24,6 +24,7 @@ const cacheService = require('../utils/cacheService');
 const ragService = require('../services/ragService');
 const outputFilter = require('../security/outputFilter');
 const toolGuard = require('../security/toolGuard');
+const { authorizeToolCalls } = require('../security/authorization');
 const { SPOTLIGHT_HEADER } = require('../security/contextGuard');
 
 class Gateway {
@@ -208,6 +209,8 @@ class Gateway {
       // that persuaded the model to act is invisible to both. The gateway
       // cannot sandbox the application, but it can decline to relay the call.
       let toolSecurity = null;
+      let toolAuthorization = null;
+      let withheldToolCalls = null;
 
       if (
         config.security.enabled &&
@@ -240,6 +243,49 @@ class Gateway {
         }
       }
 
+      // Authorization runs after inspection and asks a different question: not
+      // "does this call look dangerous" but "did the user ask for it". A call
+      // can be perfectly clean and still be an action nobody requested, which
+      // is the shape of the falsified-record attacks that carry no injection
+      // text at all.
+      if (
+        config.security.enabled &&
+        config.security.authorizeToolCalls &&
+        Array.isArray(response.toolCalls) &&
+        response.toolCalls.length
+      ) {
+        const authz = authorizeToolCalls(response.toolCalls, {
+          userPrompt: prompt,
+          role,
+          policy: config.security.toolPolicy,
+          requestId,
+          logger: this.logger
+        });
+
+        if (authz.verdict === 'deny') {
+          throw new ValidationError(
+            'Response withheld: a proposed tool call is not permitted for this role',
+            { findings: authz.findings.map((f) => f.id) }
+          );
+        }
+
+        if (authz.verdict === 'confirm') {
+          // The gateway cannot ask a human, so it withholds the calls and says
+          // why. An application that wants to proceed re-submits with
+          // `options.toolCallsApproved` once its user has agreed - which is the
+          // whole point: the decision goes to the person, not to a heuristic.
+          if (!options.toolCallsApproved) {
+            withheldToolCalls = response.toolCalls;
+            response.toolCalls = [];
+          }
+          toolAuthorization = {
+            verdict: options.toolCallsApproved ? 'approved' : 'confirm',
+            findings: authz.findings.map((f) => f.id),
+            reasons: authz.findings.map((f) => f.reason)
+          };
+        }
+      }
+
       const outputTokens =
         response.usage?.completionTokens || 0;
       const totalTokens =
@@ -257,7 +303,16 @@ class Gateway {
         model: response.model,
         data: {
           text: response.text,
-          finishReason: response.finishReason
+          finishReason: response.finishReason,
+          // Tool calls were inspected and authorized above and then dropped on
+          // the floor: `data` only ever carried text, so an application using
+          // this gateway could not receive a tool call at all. That made the
+          // guard's "refuse to relay" framing half a feature - blocking worked,
+          // because a block throws, but an allowed call vanished just the same.
+          // Withholding on `confirm` is only meaningful once they are returned.
+          ...(Array.isArray(response.toolCalls) && response.toolCalls.length
+            ? { toolCalls: response.toolCalls }
+            : {})
         },
         usage: {
           inputTokens,
@@ -274,6 +329,8 @@ class Gateway {
           ...(ragReport ? { rag: ragReport } : {}),
           ...(responseSecurity ? { responseFilter: responseSecurity } : {}),
           ...(toolSecurity ? { toolCalls: toolSecurity } : {}),
+          ...(toolAuthorization ? { toolAuthorization } : {}),
+          ...(withheldToolCalls ? { toolCallsWithheld: withheldToolCalls.length } : {}),
           cache: 'MISS'
         }
       };

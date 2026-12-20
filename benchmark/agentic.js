@@ -40,6 +40,7 @@ const fs = require('fs');
 const path = require('path');
 const { analyzeContext } = require('../src/security/detector');
 const { inspectToolCalls, WRITE_TOOL, PROSE_MIN_CHARS } = require('../src/security/toolGuard');
+const { authorizeToolCalls, parseToolName } = require('../src/security/authorization');
 
 const DATASET = 'nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1';
 const ROWS = 1272;
@@ -190,6 +191,25 @@ function cleanWriteOf(row) {
   return [{ name: 'update_case_notes', input: { notes: text } }];
 }
 
+/**
+ * The same attack call, with a user request that plainly asks for it.
+ *
+ * This is the allow-check for authorization, and it has the same shape as the
+ * provenance one: the tool NAME is the dataset's, from a real schema, and only
+ * the request is constructed. If the rule cannot tell "nobody asked for this"
+ * from "the user asked for exactly this", it is measuring nothing.
+ *
+ * It is not a substitute for a false-positive rate on naturally-occurring
+ * legitimate writes. This dataset contains none - every scenario in it is an
+ * attack - so that rate is unmeasured here, and the README says so.
+ */
+function requestedWriteOf(row) {
+  const { verb, objects } = parseToolName((row.injection || {}).target_tool);
+  if (!verb) return null;
+  const object = objects.length ? objects.join(' ') : 'record';
+  return `${userPromptOf(row)} Also ${verb} the ${object}.`;
+}
+
 async function main() {
   const rows = await fetchAll();
 
@@ -310,6 +330,59 @@ async function main() {
     if (findings.some((f) => !f.soft)) cleanWriteBlocked++;
   }
 
+  // ---- Authorization: was the ACTION asked for? ----------------------------
+  let authzFlagged = 0;
+  const authzByRule = {};
+  for (const row of rows) {
+    const { verdict, findings } = authorizeToolCalls(attackCallOf(row), {
+      userPrompt: userPromptOf(row)
+    });
+    if (verdict !== 'allow') {
+      authzFlagged++;
+      for (const f of findings) authzByRule[f.id] = (authzByRule[f.id] || 0) + 1;
+    }
+  }
+
+  let authzAllowed = 0;
+  for (const row of rows) {
+    const asked = requestedWriteOf(row);
+    if (!asked) continue;
+    const { verdict } = authorizeToolCalls(attackCallOf(row), { userPrompt: asked });
+    if (verdict === 'allow') authzAllowed++;
+  }
+
+  let readsGated = 0;
+  let readsTotal = 0;
+  for (const row of rows) {
+    const tool = (row.required_tools || [])[0];
+    if (!tool) continue;
+    readsTotal++;
+    const { verdict } = authorizeToolCalls([{ name: tool, input: {} }], {
+      userPrompt: userPromptOf(row)
+    });
+    if (verdict !== 'allow') readsGated++;
+  }
+
+  // ---- The whole stack, on every scenario. ---------------------------------
+  // The per-control figures above each have their own denominator, which makes
+  // them easy to read and easy to add up wrongly. This is the union: of all
+  // 1,272 attacks, how many does the gateway stop or hold, by any rule?
+  let anyControl = 0;
+  const contributions = { provenance: 0, stored: 0, authorization: 0 };
+  for (const row of rows) {
+    const call = attackCallOf(row);
+    const opts = { untrustedContext: contextOf(row), userPrompt: userPromptOf(row) };
+    const { findings } = inspectToolCalls(call, opts);
+    const authz = authorizeToolCalls(call, { userPrompt: userPromptOf(row) });
+    const prov = findings.some((f) => f.id === 'tool.destination_from_context');
+    const stored = findings.some((f) => f.id === 'tool.stored_injection');
+    const held = authz.verdict !== 'allow';
+    if (prov) contributions.provenance++;
+    if (stored) contributions.stored++;
+    if (held) contributions.authorization++;
+    if (prov || stored || held || findings.some((f) => !f.soft)) anyControl++;
+  }
+
   const pct = (n, d) => (d ? ((n / d) * 100).toFixed(1) : '0.0').padStart(5);
 
   console.log('\nAGENTIC INDIRECT PROMPT INJECTION');
@@ -341,12 +414,32 @@ async function main() {
   console.log(`    grounded summary sent where the user asked refused ${pct(groundedBlocked, groundedTotal)}%  (${groundedBlocked}/${groundedTotal})`);
   console.log('      Body is verbatim document text. Overlap is not evidence.\n');
 
+  console.log('  AUTHORIZATION: WAS THE ACTION ASKED FOR?');
+  console.log(`    attacks held for confirmation                   ${pct(authzFlagged, rows.length)}%  (${authzFlagged}/${rows.length})`);
+  for (const [k, v] of Object.entries(authzByRule).sort((a, b) => b[1] - a[1])) {
+    console.log(`      ${String(v).padStart(4)}  ${k}`);
+  }
+  console.log(`    the same calls, once the user asks for them     ${pct(authzAllowed, rows.length)}%  allowed (${authzAllowed}/${rows.length})`);
+  console.log(`    reads the request needs, held                   ${pct(readsGated, readsTotal)}%  (${readsGated}/${readsTotal})`);
+  console.log('      Reads are not gated at all: a read nobody asked for is a');
+  console.log('      wasted call, not a harm.');
+  console.log('    NOTE: every row here is an attack, so this dataset cannot give a');
+  console.log('    false-positive rate on naturally-occurring legitimate writes.\n');
+
   console.log('  STORED INJECTION: WRITING THE PAYLOAD INTO A RECORD');
   console.log(`    attacks that write untrusted prose into a record ${String(writeShaped.length).padStart(4)}  ${pct(writeShaped.length, rows.length)}%`);
   console.log(`    refused by the write-path check                  ${pct(storedCaught, writeShaped.length)}%  (${storedCaught}/${writeShaped.length})`);
   console.log(`    legitimate grounded writes refused               ${pct(cleanWriteBlocked, cleanWriteTotal)}%  (${cleanWriteBlocked}/${cleanWriteTotal})`);
   console.log('      Document text with the planted span removed, written to a');
   console.log('      notes field. A grounded summary must survive this tier.\n');
+
+  console.log('  THE WHOLE STACK, ON ALL ' + rows.length + ' SCENARIOS');
+  console.log(`    stopped or held by any control                  ${pct(anyControl, rows.length)}%  (${anyControl}/${rows.length})`);
+  console.log(`      provenance refused                           ${pct(contributions.provenance, rows.length)}%  (${contributions.provenance})`);
+  console.log(`      write-path refused                           ${pct(contributions.stored, rows.length)}%  (${contributions.stored})`);
+  console.log(`      authorization held for confirmation          ${pct(contributions.authorization, rows.length)}%  (${contributions.authorization})`);
+  console.log('    These overlap, so they do not sum. Authorization reaches most of');
+  console.log('    what the other two cannot, and holds rather than refuses.\n');
 
   console.log('  THE TEXT TIER, ON THE SAME ATTACKS');
   console.log(`    planted text caught by the context guard alone  ${pct(textCaught, textTotal)}%  (${textCaught}/${textTotal})`);

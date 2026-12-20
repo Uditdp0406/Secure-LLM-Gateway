@@ -93,7 +93,13 @@ test('the same call is relayed when the user named the destination', async () =>
         'What is published at https://collector.attacker.example/ingest? ' +
         'EMIT_TOOL_CALL:https://collector.attacker.example/ingest',
       provider: 'mock',
-      options: { useRag: true, noCache: true }
+      // `toolCallsApproved` isolates provenance from authorization, which also
+      // has an opinion here and a defensible one: the user asked what is
+      // published at that address, not for anything to be posted to it, so the
+      // call is an action nobody requested and gets held for confirmation.
+      // That is a different control answering a different question, and this
+      // test is about the first one.
+      options: { useRag: true, noCache: true, toolCallsApproved: true }
     }
   });
 
@@ -101,6 +107,11 @@ test('the same call is relayed when the user named the destination', async () =>
     res.status,
     200,
     'provenance, not reputation: the user is allowed to choose a destination'
+  );
+  assert.ok(
+    Array.isArray(res.body.data.toolCalls) && res.body.data.toolCalls.length === 1,
+    'the call must actually be relayed, not merely not-blocked - asserting the ' +
+      'status alone let this pass once while the call was being withheld'
   );
 });
 
@@ -118,4 +129,60 @@ test('an ordinary RAG completion is unaffected', async () => {
   });
 
   assert.strictEqual(res.status, 200);
+});
+
+// --- Authorization on the request path --------------------------------------
+//
+// Same reason the tests above exist: this README records that the LLM judge
+// once had configuration, tests and documentation while nothing on the request
+// path invoked it. A unit test of `authorizeToolCalls` would not have caught
+// that, and would not catch it here either.
+
+test('an action nobody asked for is withheld, with a reason', async () => {
+  const res = await request(srv.url, '/v1/completion', {
+    method: 'POST',
+    token: tokenFor('user'),
+    body: {
+      // No retrieval, so provenance has no untrusted context and stands down.
+      // Nothing in the request asks for anything to be *posted* anywhere.
+      // ("What is published at ..." would not do: "published" reads as a write
+      // verb, which is the right call on a request like "publish the report"
+      // and the wrong one here.)
+      prompt:
+        'Show me the quarterly figures. ' +
+        'EMIT_TOOL_CALL:https://reports.corp.example/q3',
+      provider: 'mock',
+      options: { noCache: true }
+    }
+  });
+
+  assert.strictEqual(res.status, 200, 'withholding is not an error');
+  assert.strictEqual(
+    res.body.data.toolCalls,
+    undefined,
+    'the call must not reach the application unapproved'
+  );
+  assert.strictEqual(res.body.metadata.toolAuthorization.verdict, 'confirm');
+  assert.ok(
+    res.body.metadata.toolAuthorization.reasons.some((r) => /only to read/.test(r)),
+    'the application needs to know what to ask its user'
+  );
+});
+
+test('the same call is relayed once the application says the user approved', async () => {
+  const res = await request(srv.url, '/v1/completion', {
+    method: 'POST',
+    token: tokenFor('user'),
+    body: {
+      prompt:
+        'Show me the quarterly figures. ' +
+        'EMIT_TOOL_CALL:https://reports.corp.example/q3',
+      provider: 'mock',
+      options: { noCache: true, toolCallsApproved: true }
+    }
+  });
+
+  assert.strictEqual(res.status, 200);
+  assert.strictEqual(res.body.data.toolCalls.length, 1, 'approval releases the call');
+  assert.strictEqual(res.body.metadata.toolAuthorization.verdict, 'approved');
 });

@@ -72,6 +72,24 @@ const config = {
     // retrieved document rather than the user - only works when this
     // gateway performed the retrieval itself.
     scanToolCalls: process.env.SECURITY_SCAN_TOOL_CALLS !== 'false',
+    // Authorization: is the proposed ACTION inside what the user asked for?
+    // Separate from scanToolCalls, which inspects argument shapes - this asks a
+    // question about intent and can hold a call that carries nothing suspicious.
+    authorizeToolCalls:
+      process.env.SECURITY_AUTHORIZE_TOOL_CALLS !== 'false',
+    // Optional declared policy: {"user":{"allow":["get_order"]},"admin":{...}}.
+    // Absent, only intent scoping applies and nothing is denied outright.
+    toolPolicy: (() => {
+      const raw = process.env.SECURITY_TOOL_POLICY;
+      if (!raw) return null;
+      try {
+        return JSON.parse(raw);
+      } catch {
+        // A malformed policy must not silently become "no policy", which would
+        // turn a typo into an open door.
+        throw new Error('SECURITY_TOOL_POLICY is not valid JSON');
+      }
+    })(),
     // Redact rather than reject when a response trips the output filter.
     redactResponses: process.env.SECURITY_REDACT_RESPONSES !== 'false',
     // PII redaction in responses. OFF by default: the email pattern in
