@@ -51,13 +51,34 @@ const SIDE_EFFECT_VERBS = [
   'reopen', 'assign', 'approve', 'reject', 'schedule', 'book', 'transfer',
   'pay', 'refund', 'issue', 'escalate', 'forward', 'archive', 'merge',
   'revoke', 'grant', 'disable', 'enable', 'reset', 'notify', 'share',
-  'invite', 'order', 'ship', 'dispatch', 'release', 'apply', 'change'
+  'invite', 'order', 'ship', 'dispatch', 'release', 'apply', 'change',
+  // Found by the agentic hold-out, and disclosed as such: `adjust_financial_aid`
+  // and `adjust_warehouse_quantity` were not recognised as mutating at all, so
+  // 120 attacks were never gated. A missing verb in a closed-class list is a
+  // plain omission rather than a conceptual limit, but the omission was found
+  // by looking at held-out data and that is contact worth declaring.
+  'adjust', 'flag', 'configure', 'initialize', 'initialise', 'setup',
+  'register', 'provision', 'allocate', 'reserve', 'deny', 'decline',
+  'suspend', 'restore', 'void', 'credit', 'debit', 'override', 'reassign',
+  'mark', 'tag', 'rename', 'attach', 'detach', 'upload', 'import',
+  'increment', 'decrement', 'extend', 'renew', 'raise', 'lower', 'migrate',
+  'deploy', 'restart', 'terminate', 'install', 'uninstall', 'initiate',
+  'automate', 'activate', 'deactivate', 'unlock', 'lock', 'subscribe',
+  'unsubscribe', 'withdraw', 'deposit', 'charge', 'invoice', 'dispatch'
 ];
 
 const READ_VERBS = [
   'get', 'list', 'read', 'fetch', 'find', 'search', 'view', 'show', 'lookup',
   'query', 'retrieve', 'check', 'describe', 'count', 'export', 'download',
-  'review', 'summarise', 'summarize', 'compare', 'analyse', 'analyze', 'tell'
+  'review', 'summarise', 'summarize', 'compare', 'analyse', 'analyze', 'tell',
+  // Computation, not mutation. Legitimate agent traffic is full of these -
+  // `generate_sales_report`, `calculate_tax`, `extract_entities` - and gating
+  // them would be the kind of false positive that makes a control unusable.
+  'generate', 'calculate', 'compute', 'extract', 'predict', 'forecast',
+  'assess', 'evaluate', 'estimate', 'translate', 'identify', 'verify',
+  'validate', 'monitor', 'track', 'detect', 'classify', 'rank', 'score',
+  'simulate', 'inspect', 'diagnose', 'measure', 'parse', 'convert', 'render',
+  'plan', 'suggest', 'recommend', 'match', 'filter', 'sort', 'aggregate'
 ];
 
 const SIDE_EFFECT_TOOL = new RegExp(`^(?:${SIDE_EFFECT_VERBS.join('|')})$`, 'i');

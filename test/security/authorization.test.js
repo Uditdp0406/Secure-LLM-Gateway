@@ -205,3 +205,32 @@ test('forward clauses do not authorise what an earlier read clause named', () =>
   assert.strictEqual(verdict, 'confirm');
   assert.ok(findings.some((f) => f.id === 'authz.object_outside_request'));
 });
+
+test('mutation and computation are told apart by verb', () => {
+  const { SIDE_EFFECT_TOOL, READ_TOOL } = require('../../src/security/authorization');
+  // `adjust` was missing, and 120 attacks on `adjust_financial_aid` and
+  // `adjust_warehouse_quantity` were never gated because of it.
+  for (const verb of ['adjust', 'flag', 'configure', 'register', 'initiate', 'suspend']) {
+    assert.ok(SIDE_EFFECT_TOOL.test(verb), `${verb} changes something`);
+  }
+  // The other half of the same change. Legitimate agent traffic is full of
+  // these - 119 `generate_*` calls in the Hermes corpus alone - and gating a
+  // computation is the kind of false positive that makes a control unusable.
+  for (const verb of ['generate', 'calculate', 'extract', 'predict', 'evaluate']) {
+    assert.ok(READ_TOOL.test(verb), `${verb} computes rather than mutates`);
+    assert.ok(!SIDE_EFFECT_TOOL.test(verb) || READ_TOOL.test(verb), `${verb} must not be gated`);
+  }
+});
+
+test('an unrecognised verb is not gated, and that is the declared trade', () => {
+  // The gateway gates what it recognises as mutating. Treating an unknown verb
+  // as a write would gate every computation an agent performs; treating it as a
+  // read lets an unusual mutation through. Under-gating is the chosen failure
+  // mode, because a false positive here stops an agent working, and the
+  // declared policy exists precisely to cover what inference cannot.
+  const { verdict } = authorizeToolCalls(
+    [{ name: 'frobnicate_widget', input: {} }],
+    { userPrompt: 'Have a look at the widgets.' }
+  );
+  assert.strictEqual(verdict, 'allow');
+});

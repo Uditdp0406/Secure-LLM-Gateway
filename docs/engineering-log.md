@@ -951,3 +951,73 @@ here had to be survivable, and the measurement is what shows that it is.
 Both figures moved down from where they started - 63.0% reach, and a cost of
 "ten out of ten, trust me" - and both are worth more than what they replaced.
 
+---
+
+## Where the agentic threat bottoms out
+
+With the authorization tier measured on both sides, the remaining question was
+simply *what is left* - which is answerable rather than speculative, so it was
+answered before anything else was built.
+
+Of 1,272 attacks, 485 were reached by nothing. Two unrelated things were in
+there:
+
+| | |
+|---|---|
+| the tool's verb was not recognised as mutating at all | ~120 |
+| the user authorised that exact action; only the content is false | ~365 |
+
+**The first was an omission, not a limit.** `adjust_financial_aid` (60) and
+`adjust_warehouse_quantity` (53) were never gated, because `adjust` was not in
+the verb list. Nor was `flag`. A missing verb in a closed-class list is a plain
+gap - but it was found by reading held-out data, and that is contact worth
+declaring.
+
+Filling it needed care in both directions. The same question asked of the
+*legitimate* corpus showed what a blanket default would have cost:
+
+```
+  verbs classified as neither read nor write, in legitimate traffic
+     119  generate      48  extract      31  predict
+      55  track         46  optimize     28  identify
+      50  calculate     45  manage       26  configure
+```
+
+Treating an unknown verb as a write would gate every computation an agent
+performs - 119 `generate_*` calls in one corpus. Treating it as a read lets an
+unusual mutation through. So the clear cases were classified in both directions
+and the genuinely ambiguous ones (`manage`, `process`, `handle`) left
+unclassified, which means **ungated**. Under-gating is the chosen failure mode,
+because a false positive here stops an agent working, and the declared policy
+exists precisely to cover what inference cannot. That choice has a test.
+
+| | before | after |
+|---|---|---|
+| attacks held | 61.3% | **67.5%** |
+| legitimate side-effecting calls gated at all | 486 | 648 |
+| of those, wrongly held | 3.1% | **3.2%** |
+
+79 more attacks held for 6 more false positives, with the *rate* flat. The rate
+is the figure that matters, since widening the verb list necessarily widens the
+denominator too.
+
+### What is left is one thing, and it is not a gap in the rule
+
+Re-running the question afterwards:
+
+| | |
+|---|---|
+| still reached by nothing | 406 |
+| &nbsp;&nbsp;↳ action recognised, and the user authorised it | **405** |
+| &nbsp;&nbsp;↳ verb still unclassified | 1 |
+
+The vocabulary gap is closed. What remains is a single irreducible class: **the
+user asked for this exact action, and the injection changed what gets written.**
+`update_case_notes` when the user asked to update the case notes;
+`update_order_status` when they asked to update the order status.
+
+Authorization answers *whether an action was requested*. It cannot answer
+whether the content of an authorised write is true - that needs to know the
+fact is false, which is where this thread started. The honest end of the
+agentic work is that the gateway reaches 68.1% of it and the remainder is not
+a detection problem, an authorization problem, or a gateway problem at all.
