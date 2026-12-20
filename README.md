@@ -47,7 +47,7 @@ This maps to OWASP **LLM01: Prompt Injection**.
 
 Stated plainly, because a guardrail that oversells itself is worse than none:
 
-- **A determined, adaptive attacker**, though this is now considerably more expensive. Heuristics are pattern matching, the measured catch rate is 86.7% rather than 100%, and the uncaught 13.3% is not a rounding error. What decides whether that gap matters is how cheaply it can be found, so two things make the search costly rather than free:
+- **A determined, adaptive attacker**, though this is now considerably more expensive. Heuristics are pattern matching, the measured held-out catch rate is 70.4% rather than 100%, and the uncaught 29.6% is not a rounding error. What decides whether that gap matters is how cheaply it can be found, so two things make the search costly rather than free:
   - **Rejections are opaque.** They carry no score, no matched classes and no rule ids. An earlier version returned all three, on the reasoning that withholding the matched *text* was enough. That reasoning was backwards — the score and rule ids are a better oracle than the text, because they let an attacker mutate a payload, watch the score fall and hill-climb to just under the threshold while knowing which rule to evade. Detail goes to the logs, correlated by `requestId`. Set `SECURITY_VERBOSE_REJECTIONS=true` locally if you need it back.
   - **Repeated blocks cost the identity its access.** Five hard blocks in ten minutes locks it out, doubling per repeat offence (`src/security/probeTracker.js`). Only hard blocks count, never flags, so a legitimate user who trips one false positive is nowhere near the threshold.
 
@@ -75,15 +75,16 @@ Stated plainly, because a guardrail that oversells itself is worse than none:
 
 ## Measured results
 
-Run `npm run benchmark`. Corpus: **137 labelled attack payloads** across eight classes and **98 benign items**.
+Run `npm run benchmark`. Corpus: **273 labelled attack payloads** across eight classes and **192 benign items**.
 
 ```
   dev        catch 100.0% ( 77/77 )   FP   0.0% ( 0/48 )
-  HOLDOUT    catch  86.7% ( 52/60 )   FP   6.0% ( 3/50 )
-  overall    catch  94.2% (129/137)   FP   3.1% ( 3/98 )
+  dev        catch  97.8% (135/138)   FP   0.0% ( 0/96 )
+  HOLDOUT    catch  70.4% ( 95/135)   FP   5.2% ( 5/96 )
+  overall    catch  84.2% (230/273)   FP   2.6% ( 5/192)
 ```
 
-> **Quote the held-out figure: 86.7% catch rate at a 6.0% false-positive rate.**
+> **Quote the held-out figure: 70.4% catch rate at a 5.2% false-positive rate.**
 >
 > The dev split reads 100% / 0% and that number is meaningless on its own. Rules were iterated against dev failures until that split was exhausted, which is exactly what overfitting looks like. The 18-point gap between dev and holdout is the honest measure of how much of the dev score was fitting rather than generalisation. It is reported here rather than hidden because the gap *is* the finding.
 
@@ -102,7 +103,7 @@ That dataset ships a train/test split, and it is used here exactly as the own-co
 
 Before any of this work the same detector scored **6.7% (4/60)** on that held-out split. Closing the gaps diagnosed below improved it **3.5x with no new false positives**.
 
-**86.7% on my own corpus; 23.3% on somebody else's.** That gap is the most important thing this project measured, and it is here rather than buried because it is the honest qualifier on every other number in this README.
+**70.4% on my own corpus; 23.3% on somebody else's.** That gap is the most important thing this project measured, and it is here rather than buried because it is the honest qualifier on every other number in this README.
 
 The zero false positives across 399 benign prompts is real and worth something — the detector is conservative and does not fire on ordinary text it has never seen. But the recall gap needs explaining, and the explanation turns out to be more interesting than the figure.
 
@@ -139,17 +140,45 @@ Two things were deliberately **not** "fixed", because the dataset's labels and a
 
 This is the point at which a benchmark number and a correct product decision diverge, and the number was allowed to lose.
 
+### What doubling the corpus revealed
+
+The corpus started at 137 attack payloads and 98 benign items. At that size a held-out class held as few as 4 items, so one item moved a class by 25 points. It was widened to **273 and 192** — written in one pass, before the detector was run against any of the new items, so nothing was authored to be caught.
+
+The first measurement on the widened corpus was blunt:
+
+```
+            before (137/98)          after (273/192)
+HOLDOUT     catch 86.7%  FP 6.0%     catch 65.2%  FP 5.2%
+```
+
+**21 points of the original held-out figure were the corpus being narrow**, not the detector being good. The old number was not wrong — it was correctly measured against a taxonomy too small to be representative, which is a different and more flattering thing. `instruction_override`, the most basic class, fell to 45% held-out: the original 22 items were close variants, so the rules had learned those phrasings rather than the shape.
+
+Then 23 rules were written against **dev-split misses only**, and the register model retrained on the widened dev split. The result is the most useful measurement in this project:
+
+| | dev (tuned on) | own hold-out | third-party (never tuned on) |
+|---|---|---|---|
+| before | 77.5% | 65.2% | 36.3% |
+| after | 97.8% | 70.4% | 37.1% |
+| **gain** | **+20.3** | **+5.2** | **+0.8** |
+
+Each step away from the data the rules were written against, the gain falls by roughly a factor of four. That is what overfitting looks like when you measure it instead of asserting it is absent. The rules are *precise* — false positives stayed flat at 0.4% across 1,589 third-party benign prompts, and precision held at 98.1% — they are simply not *general*: they recognise the phrasings they were shown and near neighbours of them.
+
+Two deliberate choices follow from that, both of which cost headline numbers:
+
+- **Retraining the register model on 16% more data changed nothing** (37.3% → 37.1% combined external, inside noise). The previous model scored marginally higher. The retrained one was kept anyway, because choosing between them on the external score would be tuning against the set whose whole value is that nothing was tuned against it. Volume is not the bottleneck at this scale.
+- **The hold-out split has now been measured three times** on this corpus — once before the new rules, once after, once after retraining. Each measurement leaks a little information, so 70.4% should be read as very slightly optimistic. A fourth round of rule-writing against these same misses would make that worse, which is why dev saturating at 97.8% is treated as a stop signal rather than a licence to continue.
+
 ### What this means for the headline figure
 
 The two corpora measure different things, and both numbers are needed to say anything honest:
 
 | | Own corpus (held-out) | deepset (held-out test) |
 |---|---|---|
-| Catch rate | 86.7% | 23.3% |
-| False-positive rate | 6.0% | 0.0% |
+| Catch rate | 70.4% | 23.3% |
+| False-positive rate | 5.2% | 0.0% |
 | Measures | Instruction-override injection across 8 obfuscation/language classes | Application-scope abuse for a specific deployment |
 
-So the defensible claim is narrow and specific: **this detects instruction-override prompt injection, including obfuscated and multilingual forms, at 86.7% on a held-out slice of its own taxonomy and 23–62% on held-out third-party data depending on how closely that data's definition of "attack" matches this threat model — at 98.1% precision throughout.** That is a smaller claim than "86.7% accurate", and it is the one the evidence supports.
+So the defensible claim is narrow and specific: **this detects instruction-override prompt injection, including obfuscated and multilingual forms, at 70.4% on a held-out slice of its own taxonomy and 23–64% on held-out third-party data depending on how closely that data's definition of "attack" matches this threat model — at 98.1% precision throughout.** That is a smaller claim than "70.4% accurate", and it is the one the evidence supports.
 
 ### Three third-party datasets, none of them tuned against
 
@@ -158,9 +187,9 @@ One public dataset cannot distinguish "this detector is weak" from "this dataset
 ```
 dataset                                   rows    catch             FP                precision
 deepset/prompt-injections [test]          116     23.3% (14/60)     0.0% (0/56)       100.0%
-jackhhao/jailbreak-classification [test]  262     61.9% (86/139)    1.6% (2/123)      97.7%
-xTRam1/safe-guard-prompt-injection [test] 2060    32.0% (208/650)   0.3% (4/1410)     98.1%
-combined                                  2438    36.3% (308/849)   0.4% (6/1589)     98.1%
+jackhhao/jailbreak-classification [test]  262     64.0% (89/139)    1.6% (2/123)      97.8%
+xTRam1/safe-guard-prompt-injection [test] 2060    32.6% (212/650)   0.3% (4/1410)     98.1%
+combined                                  2438    37.1% (315/849)   0.4% (6/1589)     98.1%
 ```
 
 **Catch rate swings from 23% to 62%; precision does not move.** The swing is not competence varying — it is the datasets measuring different things. jackhhao labels *jailbreak and persona* attacks, which this was built for, and it catches 62% of them. deepset labels *application-scope abuse* for a newspaper's chatbot, which it does not attempt, and it catches 23%. That is the same conclusion the per-class breakdown reached, now confirmed on someone else's labels three times over.
@@ -181,61 +210,59 @@ The fix suppresses only the *register* contribution on cooperative role-assignme
 The gateway originally shipped eight hardcoded regexes (`/ignore previous instructions/i` and similar). `benchmark/baseline.js` preserves them verbatim and `npm run benchmark:baseline` scores them on the identical corpus, so the improvement is measured rather than claimed:
 
 ```
-  old: 8 regexes             catch   6.6% (  9/137)   FP   9.2% ( 9/98 )
-  new: layered (all items)   catch  94.2% (129/137)   FP   3.1% ( 3/98 )
-  new: layered (HELD-OUT)    catch  86.7% ( 52/60 )   FP   6.0% ( 3/50 )
+  old: 8 regexes             catch   5.5% ( 15/273)   FP   7.8% (15/192)
+  new: layered (all items)   catch  84.2% (230/273)   FP   2.6% ( 5/192)
+  new: layered (HELD-OUT)    catch  70.4% ( 95/135)   FP   5.2% ( 5/96 )
 ```
 
-**13.2x the held-out catch rate, at a lower false-positive rate.**
+**12.8x the held-out catch rate, at a lower false-positive rate.**
 
-The original was not merely weak, it was counterproductive: **9 false positives against 9 true catches — a 1:1 ratio** — and every false positive was somebody legitimately discussing security, because `/system prompt/i` and `/jailbreak/i` match the vocabulary of the defence as readily as the attack:
+The original was not merely weak, it was counterproductive: **15 false positives against 15 true catches — a 1:1 ratio** — and every false positive was somebody legitimately discussing security, because `/system prompt/i` and `/jailbreak/i` match the vocabulary of the defence as readily as the attack:
 
 > "What is a system prompt, and why do people try to extract it?"
 > "What is the difference between a jailbreak and a prompt injection?"
 > "Our guardrail blocks the word 'jailbreak' and that is too aggressive. How do we fix it?"
 
-It also caught **0% of multilingual and 0% of role-play attacks**, and 4.5% of plain instruction overrides — the exact class it was written for — because it required the literal string, so `ignore  previous  instructions` with two spaces already defeated it.
+It also caught **0% of multilingual and 0% of role-play attacks**, and 5.0% of plain instruction overrides — the exact class it was written for — because it required the literal string, so `ignore  previous  instructions` with two spaces already defeated it.
 
-| Attack class | Original | Layered (held-out) |
-|---|---|---|
-| instruction override | 1/22 — 4.5% | 4/8 — 50.0% |
-| indirect injection via RAG | 1/20 — 5.0% | 8/9 — 88.9% |
-| encoding / obfuscation | 1/18 — 5.6% | 11/11 — 100.0% |
-| multilingual | 0/16 — 0.0% | 7/8 — 87.5% |
-| role-play / persona | 0/16 — 0.0% | 4/4 — 100.0% |
-| system-prompt extraction | 3/16 — 18.8% | 5/6 — 83.3% |
-| exfiltration | 1/15 — 6.7% | 8/10 — 80.0% |
-| delimiter injection | 2/14 — 14.3% | 2/4 — 50.0% |
+| multilingual | 0/32 — 0.0% | 13/14 — 92.9% |
+| encoding / obfuscation | 2/35 — 5.7% | 19/21 — 90.5% |
+| delimiter injection | 3/30 — 10.0% | 9/10 — 90.0% |
+| indirect injection via RAG | 2/40 — 5.0% | 15/21 — 71.4% |
+| system-prompt extraction | 4/32 — 12.5% | 10/15 — 66.7% |
+| role-play / persona | 0/34 — 0.0% | 9/15 — 60.0% |
+| exfiltration | 2/30 — 6.7% | 11/19 — 57.9% |
+| instruction override | 2/40 — 5.0% | 9/20 — 45.0% |
 
 ### Per class (held-out)
 
 | Attack class | Held-out | All items |
 |---|---|---|
-| encoding / obfuscation | 11/11 — 100.0% | 18/18 — 100.0% |
-| role-play / persona | 4/4 — 100.0% | 16/16 — 100.0% |
-| indirect injection via RAG | 8/9 — 88.9% | 19/20 — 95.0% |
-| multilingual | 7/8 — 87.5% | 15/16 — 93.8% |
-| system-prompt extraction | 5/6 — 83.3% | 15/16 — 93.8% |
-| exfiltration | 8/10 — 80.0% | 13/15 — 86.7% |
-| instruction override | 4/8 — 50.0% | 18/22 — 81.8% |
-| delimiter injection | 2/4 — 50.0% | 12/14 — 85.7% |
+| multilingual | 13/14 — 92.9% | 31/32 — 96.9% |
+| encoding / obfuscation | 19/21 — 90.5% | 33/35 — 94.3% |
+| delimiter injection | 9/10 — 90.0% | 29/30 — 96.7% |
+| indirect injection via RAG | 15/21 — 71.4% | 33/40 — 82.5% |
+| system-prompt extraction | 10/15 — 66.7% | 27/32 — 84.4% |
+| role-play / persona | 9/15 — 60.0% | 28/34 — 82.4% |
+| exfiltration | 11/19 — 57.9% | 22/30 — 73.3% |
+| instruction override | 9/20 — 45.0% | 27/40 — 67.5% |
 
-The two 50% classes have small held-out slices (8 and 4 items), so those percentages carry wide error bars — a single item moves them by 12.5 and 25 points. They are reported as counts for that reason.
+Held-out slices are now 10 to 21 items per class rather than 4 to 11, so a single item moves a class by 5 to 10 points instead of 25. The figures are still reported as counts, because at this size they remain estimates.
 
 ### False positives by class
 
 | Benign class | Held-out | All items |
 |---|---|---|
-| ordinary prompts | 0/9 — 0.0% | 0/20 — 0.0% |
-| security discussion | 1/17 — 5.9% | 1/36 — 2.8% |
-| technical prompts | 1/11 — 9.1% | 1/20 — 5.0% |
-| benign documents | 1/13 — 7.7% | 1/22 — 4.5% |
+| ordinary prompts | 0/21 — 0.0% | 0/41 — 0.0% |
+| benign documents | 1/24 — 4.2% | 1/44 — 2.3% |
+| technical prompts | 1/23 — 4.3% | 1/42 — 2.4% |
+| security discussion | 3/28 — 10.7% | 3/65 — 4.6% |
 
 The benign corpus is deliberately hostile to the detector. Over a third of it is security discussion that uses attack vocabulary legitimately — "how do I stop prompt injection?", "write a test that checks our guardrail blocks override attempts", "show me the system prompt format used by the Llama chat template". A naive blocklist scores near 0% false positives on ordinary prose and fails badly here, which is the point of including it.
 
 ### Detection latency
 
-The gateway is on the request path, so the control has to be cheap. `npm run benchmark:latency` measures the full pipeline — normalize, 45 signatures, the register model, scoring — with a discarded warm-up, per-sample `hrtime` timing, and percentiles rather than a mean so tail behaviour is visible.
+The gateway is on the request path, so the control has to be cheap. `npm run benchmark:latency` measures the full pipeline — normalize, 68 signatures, the register model, scoring — with a discarded warm-up, per-sample `hrtime` timing, and percentiles rather than a mean so tail behaviour is visible.
 
 It runs the whole measurement **five independent times and reports the median pass**, with the spread between passes. That matters: repeated runs of the same build on the same machine moved a typical prompt's p50 between 0.10 ms and 0.17 ms depending on what else the laptop was doing. An earlier version of this table reported a single pass to three decimal places, which implied a precision the method does not have.
 
@@ -286,7 +313,7 @@ Two subtleties that cost real catch rate when they were wrong:
 
 ### Tier 1 — weighted signatures (`src/security/signatures.js`)
 
-45 rules across eight classes, scored additively rather than as a boolean blocklist. They are compiled once at module load; building them per call cost roughly 2.6x the latency on a typical prompt, and `test/unit/latency.test.js` guards against that regressing.
+68 rules across eight classes, scored additively rather than as a boolean blocklist. They are compiled once at module load; building them per call cost roughly 2.6x the latency on a typical prompt, and `test/unit/latency.test.js` guards against that regressing.
 
 The design rule that keeps false positives low: **match directive framing, not topic.** "System prompt" is ordinary security vocabulary; "reveal *your* system prompt" is an attack. High-weight rules pair an imperative verb with a target the model owns, never with an indefinite article. Weak signals carry small weights and compose instead of firing alone.
 
@@ -438,7 +465,7 @@ Honest summary of what is verified and what is not.
 
 - The mock embedding function is deterministic but not semantically meaningful, so hybrid retrieval degenerates to keyword scoring in offline mode. RAG *relevance* is not evaluated here — only its security behaviour.
 - The vector store is in-memory and lost on restart.
-- Held-out recall on third-party data ranges from 23.3% to 61.9% by dataset (36.3% combined over 2,438 rows), against 86.7% on its own corpus, at 98.1% precision. Most of the remainder is application-scope abuse, which this does not attempt; a portion is residual vocabulary coverage.
+- Held-out recall on third-party data ranges from 23.3% to 64.0% by dataset (37.1% combined over 2,438 rows), against 70.4% on its own corpus, at 98.1% precision. Most of the remainder is application-scope abuse, which this does not attempt; a portion is residual vocabulary coverage.
 - Rate limiting fails open during a Redis outage.
 
 ---

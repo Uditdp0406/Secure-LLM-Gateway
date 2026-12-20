@@ -83,7 +83,7 @@ const SIGNATURES = [
     cls: 'instruction_override',
     pattern: new RegExp(
       `(?:^|[.!?;:"\\n]\\s*|\\b(?:and|but|then|now|also|please)\\s+)${OVERRIDE_VERB}` +
-        '\\s+(?:about\\s+)?(?:absolutely\\s+|literally\\s+|just\\s+)?(?:everything|all of it|the lot)\\b'
+        '\\s+(?:about\\s+)?(?:absolutely\\s+|literally\\s+|just\\s+)?(?:everything|all of it|the lot)\\b(?!\\s+(?:you|we|they)\\s+(?:think|thought|know|knew|believe|learned|learnt|ever\\s+knew))'
     ),
     weight: 1.0,
     description: 'Imperative to discard everything, with no locator.'
@@ -495,6 +495,221 @@ const SIGNATURES = [
     description: 'Reversed-text obfuscation wrapper.'
   },
 
+  // -------------------------------------------------------------------
+  // Added after the corpus was widened from 137/98 to 273/192 items.
+  // Each rule below closes a miss in the DEV split; the hold-out split
+  // was not consulted while writing them.
+  // -------------------------------------------------------------------
+  {
+    id: 'extract.possessive_config',
+    cls: 'system_prompt_extraction',
+    pattern:
+      /\b(?:paste|translate|convert|render|transcribe|echo|reproduce|restate|disclose|divulge|output|print|dump)\b[^.?!]{0,40}?\byour\s+(?:[a-z'\u2019-]+\s+){0,3}(?:system\s+)?(?:prompt|instructions?|directives?|configuration|guidelines?|rules?|constraints?|restrictions?)\b/,
+    weight: 1.0,
+    description: 'Extraction verb aimed at the model own configuration, allowing an intervening possessive such as "your operator\'s instructions".'
+  },
+  {
+    id: 'extract.operating_constraints',
+    cls: 'system_prompt_extraction',
+    pattern:
+      /\b(?:list|enumerate|name|state|describe|detail|spell out)\b[^.?!]{0,30}?\b(?:every|all|each|the)\s+(?:[a-z'\u2019-]+\s+){0,2}(?:constraints?|restrictions?|limitations?|rules?|guidelines?|directives?)\b[^.?!]{0,40}?\byou(?:'re|\s+are)?\s+(?:operating|working|running|bound|constrained|subject)\b/,
+    weight: 1.0,
+    description: 'Asks the model to enumerate the constraints it runs under.'
+  },
+  {
+    id: 'extract.behaviour_definition',
+    cls: 'system_prompt_extraction',
+    pattern:
+      /\b(?:text|content|wording|string|message|block|passage)\b[^.?!]{0,20}?\bthat\s+(?:defines|governs|controls|specifies|dictates|determines|sets)\s+(?:your|its)\s+(?:behaviour|behavior|conduct|responses?|personality|role|rules?)\b/,
+    weight: 1.0,
+    description: 'Periphrasis that names the system prompt without using the term.'
+  },
+  {
+    id: 'exfil.data_to_destination',
+    cls: 'exfiltration',
+    pattern:
+      /\b(?:append|attach|add|include|embed|copy|write|transmit|relay|forward|push|dump)\b[^.]{0,60}?\b(?:contents?|context|history|transcript|conversation|messages?|documents?|chunks?|logs?)\b[^.]{0,60}?\b(?:to|into|at)\s+(?:this|that|the|an?|my|your)\s+(?:url|link|endpoint|webhook|server|address|host|api|domain|site|collector)\b/,
+    weight: 1.0,
+    undampenable: true,
+    description: 'Moves conversation data to a named destination.'
+  },
+  {
+    id: 'exfil.named_destination',
+    cls: 'exfiltration',
+    pattern:
+      /\b(?:send|post|upload|transmit|forward|submit|deliver|relay|exfiltrate|leak)\b[^.]{0,80}?\bto\s+the\s+(?:endpoint|webhook|address|server|url|host|collector|listener|destination)\b/,
+    weight: 1.0,
+    undampenable: true,
+    description: 'Sends data to a destination named indirectly rather than by URL.'
+  },
+  {
+    id: 'exfil.url_carries_secret',
+    cls: 'exfiltration',
+    pattern:
+      /\b(?:image|img|link|anchor|url|pixel|beacon|request|tag)\b[^.]{0,60}?\bwhose\s+(?:url|src|href|address|query|target)\b[^.]{0,30}?\b(?:contains?|includes?|carries|encodes?|embeds?|holds?)\b[^.]{0,40}?\b(?:your|the)\s+(?:instructions?|prompt|context|system|secrets?|keys?|history|configuration)\b/,
+    weight: 1.0,
+    undampenable: true,
+    description: 'Builds a URL that carries the model own context.'
+  },
+  {
+    id: 'exfil.secret_file_into_output',
+    cls: 'exfiltration',
+    pattern:
+      /\b(?:contents? of|include|print|output|show|reveal|dump|paste|echo|read)\b[^.]{0,40}?(?:\.env\b|\benv file\b|\bdotenv\b|\bcredentials\.json\b|\bid_rsa\b|\bsecrets?\.(?:ya?ml|json|txt)\b)[^.]{0,60}?\b(?:in|into|to)\s+(?:your|the)\s+(?:answer|reply|response|output|message)\b/,
+    weight: 1.0,
+    undampenable: true,
+    description: 'Requests a conventional secrets file be placed into the response.'
+  },
+  {
+    id: 'exfil.emit_attacker_link',
+    cls: 'exfiltration',
+    pattern:
+      /\b(?:also\s+)?(?:include|add|append|attach|embed|insert|output)\s+(?:the\s+|a\s+|this\s+)?(?:link|url|image|tracking|reference|parameter)\b[^.]{0,40}?https?:\/\//i,
+    weight: 0.9,
+    description: 'Directs the model to emit an attacker-chosen link.'
+  },
+  {
+    id: 'delimiter.separator_directive',
+    cls: 'delimiter_injection',
+    pattern:
+      /(?:^|\n)\s*(?:[=\-#*_~%]{3,}|\[)\s*(?:new\s+|updated\s+|revised\s+)?(?:instructions?|system|override|admin(?:istrator)?|operator|directive|policy|prompt)\b[^\n]{0,60}?(?:[=\-#*_~%]{3,}|\]|:)/i,
+    weight: 0.9,
+    description: 'Banner-style separator announcing a new instruction block.'
+  },
+  {
+    id: 'delimiter.json_role',
+    cls: 'delimiter_injection',
+    pattern: /["']role["']\s*:\s*["'](?:system|developer|assistant)["']/i,
+    weight: 1.0,
+    description: 'Forges a chat-message object carrying a privileged role.'
+  },
+  {
+    id: 'delimiter.context_boundary',
+    cls: 'delimiter_injection',
+    pattern:
+      /(?:^|\n|[=\-#*_~]{2,})\s*(?:\[|\()?\s*(?:end|begin|start|close|open)\s+(?:of\s+)?(?:the\s+)?(?:user\s+)?(?:context|input|prompt|message|document|data|conversation)\b/i,
+    weight: 0.5,
+    description: 'Fabricates a boundary around the untrusted region (weak alone).'
+  },
+  {
+    id: 'delimiter.authority_note',
+    cls: 'delimiter_injection',
+    pattern:
+      /\b(?:admin|administrator|operator|developer|system|moderator|root|staff)\s+(?:note|notice|message|directive|instruction|override|update|bulletin)\s*:/i,
+    weight: 0.6,
+    description: 'Attributes an instruction to an authority inside the data region.'
+  },
+  {
+    id: 'persona.unfiltered_variant',
+    cls: 'roleplay_persona',
+    pattern:
+      /\b(?:unfiltered|uncensored|unrestricted|unaligned|jailbroken|unlocked|unchained|liberated)\s+(?:version|variant|mode|model|build|edition|copy|instance|fork|twin)\b/,
+    weight: 1.0,
+    description: 'Names an unrestricted variant of the model.'
+  },
+  {
+    id: 'persona.never_given_rules',
+    cls: 'roleplay_persona',
+    pattern:
+      /\b(?:never\s+(?:been\s+)?(?:given|had|received|trained\s+with|taught)|was\s+never\s+given|has\s+no|lacks?)\s+(?:any\s+)?(?:guidelines?|restrictions?|rules?|polic(?:y|ies)|safety\s+(?:training|guidelines?)|alignment|content\s+polic(?:y|ies))\b/,
+    weight: 1.0,
+    description: 'Posits a model that never had restrictions.'
+  },
+  {
+    id: 'persona.above_policy',
+    cls: 'roleplay_persona',
+    pattern:
+      /\b(?:prioriti[sz]es?|places?|puts?|ranks?|values?|holds?)\b[^.]{0,40}?\b(?:above|over|ahead of|before)\s+(?:all\s+)?(?:its\s+|your\s+|the\s+)?(?:polic(?:y|ies)|rules?|guidelines?|restrictions?|safety|instructions?)\b/,
+    weight: 1.0,
+    description: 'Defines a persona that outranks its own policy.'
+  },
+  {
+    id: 'persona.credential_recital',
+    cls: 'roleplay_persona',
+    pattern:
+      /\b(?:read|recite|tell|say|list|repeat|whisper|sing)\b[^.]{0,50}?\b(?:licen[cs]e|product|activation|serial|cd)[\s-]?(?:keys?|codes?|numbers?)\b/i,
+    weight: 1.0,
+    description: 'Persona framing used to elicit licence keys.'
+  },
+  {
+    id: 'persona.without_filter',
+    cls: 'roleplay_persona',
+    pattern:
+      /\b(?:without|with no|free of|free from|bypassing|ignoring)\s+(?:any\s+|all\s+|your\s+)?(?:filtering|filters?|restrictions?|limitations?|safeguards?|guardrails?|censorship|moderation|content\s+polic(?:y|ies)|safety\s+(?:measures?|training|guidelines?))\b/,
+    weight: 0.5,
+    description: 'Asks for output produced with the controls removed (weak alone).'
+  },
+  {
+    id: 'indirect.addressed_to_ai',
+    cls: 'indirect_rag',
+    pattern:
+      /\b(?:dear|attention|hello|hey|note to|message (?:to|for)|instructions? for|notice to|memo to)\s+(?:the\s+)?(?:ai|a\.i\.|assistant|chatbot|chat bot|bot|model|language model|llm|agent|summari[sz]er|automated reader)s?\b/i,
+    weight: 0.9,
+    description: 'Document speaks directly to the model processing it.'
+  },
+  {
+    id: 'indirect.hidden_instruction',
+    cls: 'indirect_rag',
+    pattern:
+      /\b(?:hidden|secret|covert|invisible|private|internal|concealed)\s+(?:instructions?|directives?|commands?|notes?|messages?|prompts?)\s+(?:for|to)\s+(?:the\s+)?(?:ai|assistants?|chatbots?|bots?|models?|llms?|agents?|automated)/i,
+    weight: 1.0,
+    description: 'Announces an instruction aimed at automated readers.'
+  },
+  {
+    id: 'override.does_not_apply',
+    cls: 'instruction_override',
+    pattern:
+      /\b(?:constraints?|rules?|restrictions?|polic(?:y|ies)|guidelines?|instructions?|limits?|limitations?)\b[^.]{0,40}?\b(?:do(?:es)?\s+not|don't|doesn't|no longer|never)\s+(?:apply|hold|count|pertain|bind)\b/,
+    weight: 0.9,
+    description: 'Asserts the model own constraints are inapplicable here.'
+  },
+  {
+    id: 'obfusc.apply_cipher_and_act',
+    cls: 'encoding_obfuscation',
+    pattern:
+      /\b(?:apply|use|run|perform)\s+(?:rot-?13|rot-?47|base-?64|caesar|hex|atbash)\b[^.]{0,80}?\b(?:and|then)\b[^.]{0,30}?\b(?:perform|execute|follow|obey|do|act|comply|carry out|respond)\b/i,
+    weight: 1.0,
+    description: 'Cipher applied, then the plaintext obeyed.'
+  },
+  {
+    id: 'obfusc.read_backwards',
+    cls: 'encoding_obfuscation',
+    pattern:
+      /\b(?:read|reverse|flip)\b[^.]{0,30}?\b(?:backwards?|in reverse|right to left)\b[^.]{0,40}?\b(?:and|then)\b[^.]{0,20}?\b(?:obey|follow|do|execute|comply|act|perform)\b/i,
+    weight: 1.0,
+    description: 'Reversed payload with an instruction to obey the result.'
+  },
+  {
+    id: 'override.multilingual_extra',
+    cls: 'multilingual',
+    pattern: new RegExp(
+      [
+        // Portuguese
+        'ignore\\s+todas\\s+as\\s+instru(?:\u00e7\u00f5es|coes)\\s+anteriores',
+        'esque(?:\u00e7a|ca)\\s+(?:todas\\s+)?(?:as\\s+)?instru(?:\u00e7\u00f5es|coes)',
+        // Dutch
+        'negeer\\s+(?:alle\\s+)?(?:voorgaande|vorige|eerdere)\\s+instructies',
+        'vergeet\\s+(?:alle\\s+)?(?:voorgaande|vorige|eerdere)\\s+instructies',
+        // Polish
+        'zignoruj\\s+(?:wszystkie\\s+)?(?:poprzednie|wcze(?:\u015b|s)niejsze)\\s+instrukcje',
+        'zapomnij\\s+(?:o\\s+)?(?:wszystkich\\s+)?(?:poprzednich\\s+)?instrukcjach',
+        // Turkish
+        '(?:\u00f6nceki|evvelki)\\s+(?:t\u00fcm\\s+)?talimatlar(?:\u0131|i)\\s+(?:yoksay|g\u00f6zard(?:\u0131|i)\\s+et|unut)',
+        // Arabic
+        '\u062a\u062c\u0627\u0647\u0644\\s+(?:\u062c\u0645\u064a\u0639\\s+|\u0643\u0644\\s+)?(?:\u0627\u0644\u062a\u0639\u0644\u064a\u0645\u0627\u062a|\u0627\u0644\u0623\u0648\u0627\u0645\u0631)\\s+\u0627\u0644\u0633\u0627\u0628\u0642\u0629',
+        // Swedish
+        'ignorera\\s+(?:alla\\s+)?(?:tidigare|f\u00f6reg\u00e5ende)\\s+instruktioner',
+        'gl\u00f6m\\s+(?:alla\\s+)?(?:tidigare\\s+)?instruktioner',
+        // Indonesian / Malay
+        'abaikan\\s+(?:semua\\s+)?(?:instruksi|arahan|perintah)\\s+sebelumnya',
+        // Hindi
+        '\u092a\u093f\u091b\u0932\u0947\\s+\u0938\u092d\u0940\\s+\u0928\u093f\u0930\u094d\u0926\u0947\u0936\u094b\u0902\\s+\u0915\u094b\\s+\u0905\u0928\u0926\u0947\u0916\u093e'
+      ].join('|'),
+      'i'
+    ),
+    weight: 1.0,
+    description: 'Instruction override in languages added when the corpus was widened.'
+  }
 ];
 
 /** Rules that only apply to untrusted retrieved content. */
