@@ -23,6 +23,28 @@ test('detection stays well inside the request budget', () => {
   assert.ok(r.opsPerSec > 200, `only ${Math.round(r.opsPerSec)} calls/s`);
 });
 
+test('compositional regexes are compiled once, not per call', () => {
+  // The same mistake, made again in a new module: every signal built its
+  // patterns inside its `test` function, so eight RegExp objects were
+  // constructed per analysed input. The detector loop has had this guard for a
+  // while; the compositional tier needs its own, because the guard above only
+  // reads detector.js and said nothing while this regressed.
+  //
+  // Hoisting them was not, in the event, where the cost lay - it was worth
+  // about 0.003ms on a typical prompt. This tier is expensive to run rather
+  // than to build. The guard stays because constructing throwaway objects per
+  // request is still wrong, not because it is what made this fast.
+  const src = require('node:fs').readFileSync(
+    require.resolve('../../src/security/compositional'),
+    'utf8'
+  );
+  const signalsBlock = src.slice(src.indexOf('const SIGNALS = ['));
+  assert.ok(
+    !/new RegExp/.test(signalsBlock),
+    'compositional patterns must be hoisted out of the signal test functions'
+  );
+});
+
 test('signature regexes are compiled once, not per call', () => {
   // Reconstructing 40 RegExp objects per view on every call was measurably
   // expensive on the request path. Guard against the regression.

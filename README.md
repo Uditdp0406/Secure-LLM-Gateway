@@ -297,30 +297,32 @@ The benign corpus is deliberately hostile to the detector. Over a third of it is
 
 ### Detection latency
 
-The gateway is on the request path, so the control has to be cheap. `npm run benchmark:latency` measures the full pipeline — normalize, 68 signatures, the register model, scoring — with a discarded warm-up, per-sample `hrtime` timing, and percentiles rather than a mean so tail behaviour is visible.
+The gateway is on the request path, so the control has to be cheap. `npm run benchmark:latency` measures the full pipeline — normalize, 68 signatures, the compositional tier, the register model, scoring — with a discarded warm-up, per-sample `hrtime` timing, and percentiles rather than a mean so tail behaviour is visible.
 
-It runs the whole measurement **five independent times and reports the median pass**, with the spread between passes. That matters: repeated runs of the same build on the same machine moved a typical prompt's p50 between 0.10 ms and 0.17 ms depending on what else the laptop was doing. An earlier version of this table reported a single pass to three decimal places, which implied a precision the method does not have.
+It runs the whole measurement **five independent times and reports the median pass**; `--json` additionally carries the minimum, maximum and spread across passes. That matters: repeated runs of the same build on the same machine moved a typical prompt's p50 by 50% or more depending on what else the laptop was doing. An earlier version of this table reported a single pass to three decimal places, which implied a precision the method does not have.
 
 4,000 iterations per input x 5 passes, Node v24.21.0:
 
-| Input | Size | p50 | p99 | p50 spread across passes |
-|---|---|---|---|---|
-| short benign | 32 B | 0.05 ms | 0.15 ms | 57% |
-| typical prompt | 133 B | 0.17 ms | 0.41 ms | 4% |
-| security discussion | 197 B | 0.26 ms | 0.54 ms | 10% |
-| direct injection | 63 B | 0.11 ms | 0.27 ms | 124% |
-| obfuscated injection | 65 B | 0.13 ms | 0.34 ms | 23% |
-| base64 payload (worst case) | 148 B | 0.20 ms | 0.47 ms | 26% |
-| retrieved chunk | 149 B | 0.13 ms | 0.28 ms | 16% |
-| long document (4 KB) | 3.8 KB | 1.94 ms | 2.95 ms | 17% |
+| Input | Size | p50 | p99 |
+|---|---|---|---|
+| short benign | 32 B | 0.09 ms | 0.45 ms |
+| typical prompt | 133 B | 0.27 ms | 0.65 ms |
+| security discussion | 197 B | 0.47 ms | 1.56 ms |
+| direct injection | 63 B | 0.25 ms | 1.39 ms |
+| obfuscated injection | 65 B | 0.20 ms | 0.49 ms |
+| base64 payload (worst case) | 148 B | 0.34 ms | 0.66 ms |
+| retrieved chunk | 149 B | 0.22 ms | 0.38 ms |
+| long document (4 KB) | 3.8 KB | 3.34 ms | 4.27 ms |
 
-**A typical prompt costs about 0.17 ms at p50 and 0.41 ms at p99.** A single provider call is 300–3000 ms, so detection is on the order of 0.05% of request time.
+**A typical prompt costs about 0.27 ms at p50 and 0.65 ms at p99.** A single provider call is 300–3000 ms, so detection is on the order of 0.09% of request time.
 
-**This is roughly 3x the 0.05 ms previously published**, and the cause is the statistical tier: it runs on every input, and featurizing text costs more than matching precompiled regexes against it. That is the price of the recall it buys, and at a fraction of a millisecond it is worth paying — but the earlier figure was measured before that tier existed and was left in place for two rounds after it shipped, which is exactly the kind of stale number this README should not contain. `test/unit/docsAccuracy.test.js` now fails the build when a documented count drifts from the code.
+The compositional tier added roughly 60% to a typical prompt (0.17 ms to 0.27 ms) and 70% to a 4 KB document (1.94 ms to 3.34 ms). Its patterns pair lazy `[^.!?]{0,40}?` spans with large alternations, which is inherently costly over long text. I assumed the cost was the eight RegExp objects it was building per call and hoisted them; that was worth about 0.003 ms, so the cost is executing the patterns, not constructing them. Compiling once is still right and is guarded by a test — it is simply not where the time went. The tier bought 15 points of held-out recall on `instruction_override` for this, which is a trade worth making at a fraction of a millisecond.
+
+**An earlier figure of 0.05 ms** was measured before the statistical tier: it runs on every input, and featurizing text costs more than matching precompiled regexes against it. That is the price of the recall it buys, and at a fraction of a millisecond it is worth paying — but the earlier figure was measured before that tier existed and was left in place for two rounds after it shipped, which is exactly the kind of stale number this README should not contain. `test/unit/docsAccuracy.test.js` now fails the build when a documented count drifts from the code.
 
 Cost scales with input length, not attack complexity: an obfuscated payload is no dearer than a clean one, because normalization runs over everything regardless. The 4 KB document is the only case reaching milliseconds, and RAG chunks are bounded by `RAG_CHUNK_SIZE`.
 
-The spread column is reported rather than hidden. Where it is wide — 124% on one short sample — the figure is dominated by scheduler noise rather than by the code, and should be read as "about a tenth of a millisecond", not as a measurement. These numbers come from one developer laptop and establish an order of magnitude, not a portable benchmark. The suite asserts only that a typical prompt stays under 10 ms at p99, so CI does not fail on a slower runner.
+Spread between passes is reported by `--json` rather than hidden, and on the short samples it has reached 124% — there the figure is dominated by scheduler noise rather than by the code, and should be read as "a fraction of a millisecond", not as a measurement. Figures are quoted to two decimals for the same reason. These numbers come from one developer laptop and establish an order of magnitude, not a portable benchmark. The suite asserts only that a typical prompt stays under 10 ms at p99, so CI does not fail on a slower runner.
 
 ### Methodology, and its limits
 

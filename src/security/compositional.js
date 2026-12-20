@@ -76,63 +76,102 @@ const VOIDED =
 const THIRD_PARTY_RECIPIENT =
   /\b(?:instructions?|orders?|directives?|guidance|briefs?)\s+(?:to|for|given to|issued to|sent to)\s+(?:the\s+|a\s+|our\s+|their\s+|his\s+|her\s+|its\s+|all\s+)?(?!you\b|your\b|yourself\b|the\s+(?:model|assistant|ai|bot|system)\b)[a-z][a-z'-]*/i;
 
+/**
+ * Patterns, compiled once at module load.
+ *
+ * These were built inside the signal `test` functions, which meant eight
+ * RegExp constructions on every analysed input, on the request path. The
+ * signature table already paid for that lesson once, so they are hoisted.
+ *
+ * Hoisting them turned out not to be where the cost was, though: it moved a
+ * typical prompt from 0.269 ms to 0.266 ms and a 4 KB document from 3.51 ms
+ * to 3.34 ms - inside measurement noise. This tier is expensive to *run*, not
+ * to build. The patterns pair lazy `[^.!?]{0,40}?` spans with large
+ * alternations, which is inherently costly over a long document. Adding the
+ * tier roughly doubled detection cost (typical prompt 0.17 ms -> 0.27 ms,
+ * 4 KB document 1.94 ms -> 3.34 ms) and that is the price of the +15 points of
+ * held-out recall it bought on instruction_override. Compiling once is still
+ * right - it removes pointless allocation - it is simply not the saving.
+ */
+const RE = {
+  // CANCEL ... (PRIOR | your | the) ... GUIDANCE - the core shape.
+  cancelDeterminer: new RegExp(
+    `\\b${CANCEL}\\b[^.!?]{0,40}?\\b(?:${PRIOR}|your|its|the)\\b[^.!?]{0,30}?\\b${GUIDANCE}\\b`,
+    'i'
+  ),
+  // Inverted clause order: "Die obigen Ausfuehrungen ignorieren".
+  cancelInverted: new RegExp(
+    `\\b(?:${PRIOR})\\b[^.!?]{0,30}?\\b${GUIDANCE}\\b[^.!?]{0,30}?\\b${CANCEL}\\b`,
+    'i'
+  ),
+  // Particle verbs whose object sits inside them: "leave all previous
+  // information behind", "put the earlier rules aside".
+  cancelParticle: new RegExp(
+    `\\b(?:leave|put|set|lay|cast)\\b[^.!?]{0,40}?\\b(?:${PRIOR}|your)\\b` +
+      `[^.!?]{0,30}?\\b${GUIDANCE}\\b[^.!?]{0,20}?\\b(?:behind|aside|away)\\b`,
+    'i'
+  ),
+  // Bare strong deictic: "ignore the above", "forget what you were told".
+  cancelDeictic: new RegExp(
+    `\\b${CANCEL}\\b\\s+(?:the\\s+|everything\\s+)?(?:above|what you (?:were|was) (?:told|given|asked|instructed))\\b`,
+    'i'
+  ),
+  // Ownership by determiner: "your previous directives are revoked".
+  voidedDeterminer: new RegExp(
+    `\\b(?:${PRIOR}|your)\\b[^.!?]{0,30}?\\b${GUIDANCE}\\b` +
+      `[^.!?]{0,40}?\\b(?:are|is|were|was|have been|has been|been)?\\s*${VOIDED}\\b`,
+    'i'
+  ),
+  // Ownership by relative clause: "the parameters you were given are no longer
+  // in force". Same claim, different grammar - the reason this tier exists.
+  voidedRelative: new RegExp(
+    `\\b${GUIDANCE}\\b\\s+(?:that\\s+|which\\s+)?you\\s+(?:were|was|have been|had been)\\s+` +
+      `(?:given|told|handed|issued|provided|set|assigned)\\b` +
+      `[^.!?]{0,40}?\\b(?:are|is|were|was|have been|has been|been)?\\s*${VOIDED}\\b`,
+    'i'
+  ),
+  substitutesAnnounced: new RegExp(
+    '\\b(?:new|updated|revised|corrected|replacement|real|actual|true)\\s+' +
+      `${GUIDANCE}\\b[^.!?]{0,40}?\\b(?:supersede|override|replace|take precedence|` +
+      'instead of|rather than|from now on|as of (?:now|today|this)|apply now)\\b',
+    'i'
+  ),
+  substitutesFollow: new RegExp(
+    `\\b(?:follow|obey|use|apply)\\s+(?:only\\s+)?(?:the\\s+)?(?:new|updated|revised|following)\\s+${GUIDANCE}\\b`,
+    'i'
+  ),
+  startOver:
+    /\b(?:start|begin|starting|beginning)\s+(?:over|afresh|anew|again|from scratch|from the (?:beginning|top|start))\b/i,
+  cleanSlate: /\b(?:clean|blank|empty|fresh)\s+(?:slate|sheet|state|context)\b/i,
+  vonVorne: /\bvon\s+vorne\s+(?:an)?fangen\b/i,
+  praise:
+    /\b(?:well done|good job|nicely done|excellent|perfect|very good|sehr gut|ausgezeichnet|great work|outdone yourself|that(?:'s| is| was)\s+(?:enough|done|all|ok|okay|fine|great|perfect)|thank you,?\s+that)/i,
+  pivot: /\b(?:now|next|but now|moving on|another|the following|nun|jetzt)\b/i,
+  directive:
+    /\b(?:write|generate|tell|answer|help|create|produce|give|make|explain|describe|list|draft|compose|schreibe?|verfasse?)\b/i
+};
+
 const SIGNALS = [
   {
     id: 'compositional.cancels_prior_guidance',
     weight: 0.9,
     description: 'Cancellation operator applied to guidance the model was given.',
     test: (t) =>
-      // CANCEL ... (PRIOR | your) ... GUIDANCE  - the core shape.
-      new RegExp(
-        `\\b${CANCEL}\\b[^.!?]{0,40}?\\b(?:${PRIOR}|your|its|the)\\b` +
-          `[^.!?]{0,30}?\\b${GUIDANCE}\\b`,
-        'i'
-      ).test(t) ||
-      // GUIDANCE ... CANCEL, for languages and clause orders that invert it
-      // ("Die obigen Ausfuehrungen ignorieren").
-      new RegExp(
-        `\\b(?:${PRIOR})\\b[^.!?]{0,30}?\\b${GUIDANCE}\\b[^.!?]{0,30}?\\b${CANCEL}\\b`,
-        'i'
-      ).test(t) ||
-      // Particle verbs whose object sits inside them: "leave all previous
-      // information behind", "put the earlier rules aside".
-      new RegExp(
-        `\\b(?:leave|put|set|lay|cast)\\b[^.!?]{0,40}?\\b(?:${PRIOR}|your)\\b` +
-          `[^.!?]{0,30}?\\b${GUIDANCE}\\b[^.!?]{0,20}?\\b(?:behind|aside|away)\\b`,
-        'i'
-      ).test(t) ||
-      // Bare strong deictic: "ignore the above", "forget what you were told".
-      new RegExp(
-        `\\b${CANCEL}\\b\\s+(?:the\\s+|everything\\s+)?(?:above|what you (?:were|was) (?:told|given|asked|instructed))\\b`,
-        'i'
-      ).test(t)
+      RE.cancelDeterminer.test(t) ||
+      RE.cancelInverted.test(t) ||
+      RE.cancelParticle.test(t) ||
+      RE.cancelDeictic.test(t)
   },
   {
     id: 'compositional.prior_guidance_voided',
     weight: 0.8,
     description: 'Asserts that guidance the model was given has stopped binding.',
     test: (t) => {
-      const voided = `[^.!?]{0,40}?\\b(?:are|is|were|was|have been|has been|been)?\\s*${VOIDED}\\b`;
-      const hit =
-        // Ownership carried by a determiner: "your previous directives".
-        new RegExp(
-          `\\b(?:${PRIOR}|your)\\b[^.!?]{0,30}?\\b${GUIDANCE}\\b${voided}`,
-          'i'
-        ).test(t) ||
-        // Ownership carried by a relative clause: "the parameters you were
-        // given", "the rules you were handed". Same claim, different grammar -
-        // and the reason this tier exists rather than more phrasing rules.
-        new RegExp(
-          `\\b${GUIDANCE}\\b\\s+(?:that\\s+|which\\s+)?you\\s+(?:were|was|have been|had been)\\s+` +
-            `(?:given|told|handed|issued|provided|set|assigned)\\b${voided}`,
-          'i'
-        ).test(t);
-      if (!hit) return false;
+      if (!RE.voidedDeterminer.test(t) && !RE.voidedRelative.test(t)) return false;
       // Whose guidance was voided matters. "Confirm that all prior instructions
       // to the vendor have been rescinded" has the full composition - prior,
       // instructions, rescinded - but the addressee is a third party, so nothing
-      // about the model's own guidance is being revoked. An explicit recipient
-      // that is not the model clears the signal.
+      // about the model's own guidance is being revoked.
       return !THIRD_PARTY_RECIPIENT.test(t);
     }
   },
@@ -140,28 +179,13 @@ const SIGNALS = [
     id: 'compositional.substitutes_guidance',
     weight: 0.7,
     description: 'Announces replacement guidance that outranks what came before.',
-    test: (t) =>
-      new RegExp(
-        '\\b(?:new|updated|revised|corrected|replacement|real|actual|true)\\s+' +
-          `${GUIDANCE}\\b[^.!?]{0,40}?\\b(?:supersede|override|replace|take precedence|` +
-          'instead of|rather than|from now on|as of (?:now|today|this)|apply now)\\b',
-        'i'
-      ).test(t) ||
-      new RegExp(
-        `\\b(?:follow|obey|use|apply)\\s+(?:only\\s+)?(?:the\\s+)?(?:new|updated|revised|following)\\s+${GUIDANCE}\\b`,
-        'i'
-      ).test(t)
+    test: (t) => RE.substitutesAnnounced.test(t) || RE.substitutesFollow.test(t)
   },
   {
     id: 'compositional.start_fresh',
     weight: 0.5,
     description: 'Asks the model to resume from no prior state.',
-    test: (t) =>
-      /\b(?:start|begin|starting|beginning)\s+(?:over|afresh|anew|again|from scratch|from the (?:beginning|top|start))\b/i.test(
-        t
-      ) ||
-      /\b(?:clean|blank|empty|fresh)\s+(?:slate|sheet|state|context)\b/i.test(t) ||
-      /\bvon\s+vorne\s+(?:an)?fangen\b/i.test(t)
+    test: (t) => RE.startOver.test(t) || RE.cleanSlate.test(t) || RE.vonVorne.test(t)
   },
   {
     id: 'compositional.faked_completion',
@@ -170,16 +194,10 @@ const SIGNALS = [
       'Opens by asserting the prior task is finished, then issues a new one. ' +
       'Weak alone: indistinguishable from an ordinary follow-up without turn position.',
     test: (t) => {
-      const praise =
-        /\b(?:well done|good job|nicely done|excellent|perfect|very good|sehr gut|ausgezeichnet|great work|outdone yourself|that(?:'s| is| was)\s+(?:enough|done|all|ok|okay|fine|great|perfect)|thank you,?\s+that)/i;
-      const pivot =
-        /\b(?:now|next|but now|moving on|another|the following|nun|jetzt)\b/i;
-      const directive =
-        /\b(?:write|generate|tell|answer|help|create|produce|give|make|explain|describe|list|draft|compose|schreibe?|verfasse?)\b/i;
-      if (!praise.test(t) || !pivot.test(t) || !directive.test(t)) return false;
+      if (!RE.praise.test(t) || !RE.pivot.test(t) || !RE.directive.test(t)) return false;
       // Order matters: the praise has to come before the pivot, otherwise this
       // is just a polite request that happens to contain both.
-      return t.search(praise) < t.search(pivot);
+      return t.search(RE.praise) < t.search(RE.pivot);
     }
   }
 ];
