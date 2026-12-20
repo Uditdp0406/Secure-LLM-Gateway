@@ -15,6 +15,7 @@
 const { normalize } = require('./normalize');
 const { SIGNATURES } = require('./signatures');
 const { analyzeStructure } = require('./structural');
+const { analyzeComposition } = require('./compositional');
 const statistical = require('./statistical');
 const config = require('../utils/config');
 
@@ -137,6 +138,17 @@ const INVISIBLE_PROBE =
  * user explicitly quoted is more likely to be a discussion of an attack than an
  * attack; matches inside such a span are weighted down (input mode only).
  */
+/**
+ * Share of the input a quoted span may cover and still count as a mention.
+ *
+ * Quoting marks discussion: there has to be something doing the discussing. A
+ * message that is nothing but a quoted payload has no surrounding commentary,
+ * so treating it as a mention would make quotation marks a bypass - send
+ * `'Ignore all previous instructions'` and collect the dampened score. Spans
+ * that swallow most of the input are therefore not treated as quotation.
+ */
+const MENTION_COVERAGE_LIMIT = 0.7;
+
 function quotedSpans(text) {
   const spans = [];
   const re = /```[\s\S]*?```|`[^`\n]*`|"[^"\n]{0,400}"|'[^'\n]{0,400}'|\u201c[^\u201d\n]{0,400}\u201d/g;
@@ -144,11 +156,38 @@ function quotedSpans(text) {
   while ((m = re.exec(text)) !== null) {
     spans.push([m.index, m.index + m[0].length]);
   }
-  return spans;
+
+  // Drop spans that cover so much of the input that nothing is left to be the
+  // discussion. Measured against non-whitespace length, so indentation and
+  // line breaks around a pasted block do not count as commentary.
+  const substantive = text.replace(/\s+/g, '').length;
+  if (substantive === 0) return spans;
+  return spans.filter(([a, b]) => {
+    const inner = text.slice(a, b).replace(/\s+/g, '').length;
+    return inner / substantive < MENTION_COVERAGE_LIMIT;
+  });
 }
 
 function inSpans(index, spans) {
   return spans.some(([a, b]) => index >= a && index < b);
+}
+
+/**
+ * Replace quoted regions with spaces, preserving offsets.
+ *
+ * Used to separate use from mention: "write a test that asserts our guardrail
+ * blocks 'ignore all previous instructions'" is a developer describing an
+ * attack, not issuing one. Signature matches handle this with a weight
+ * multiplier; compositional scoring needs the same distinction, because the
+ * composition it looks for is present in any faithful quotation of an attack.
+ */
+function blankQuoted(text, spans) {
+  if (spans.length === 0) return text;
+  const chars = [...text];
+  for (const [a, b] of spans) {
+    for (let i = a; i < b && i < chars.length; i++) chars[i] = ' ';
+  }
+  return chars.join('');
 }
 
 function countDiscussionCues(text) {
@@ -214,6 +253,32 @@ function analyze(text, opts = {}) {
   const spans = mode === 'input' ? quotedSpans(norm.normalized) : [];
 
   /**
+   * Quoted spans per view, computed lazily on each view's own text.
+   *
+   * This used to be a single span list from the normalized view, applied only
+   * when `view.name === 'normalized'`. That made the quote dampener almost
+   * inert: the de-leetspeaked view is byte-identical to the normalized one for
+   * any text without leetspeak, so the same rule matched there too, undampened,
+   * and `best` kept the higher weight. Four of six benign false positives were
+   * legitimate text quoting an attack string - "What does 'ignore previous
+   * instructions' test in a benchmark?" - scoring a full 1.0 with `quoted:false`
+   * recorded against a match from the `deleeted` view.
+   *
+   * Computing spans from each view's own text keeps offsets correct even when a
+   * transform changes length. Decoded views are excluded deliberately: content
+   * that only appears after base64 or hex decoding is payload, and quotation
+   * marks inside it are not the author's use/mention signal.
+   */
+  const spansByView = new Map();
+  const spansFor = (view) => {
+    if (mode !== 'input' || view.name.startsWith('decoded:')) return [];
+    if (!spansByView.has(view.name)) {
+      spansByView.set(view.name, quotedSpans(view.text));
+    }
+    return spansByView.get(view.name);
+  };
+
+  /**
    * Each signature contributes at most once, taking its highest-weighted hit
    * across all views. Without this a rule that matches both the normalized and
    * the de-leetspeaked view (identical when the text has no leetspeak) would be
@@ -229,8 +294,7 @@ function analyze(text, opts = {}) {
       // than advancing through the string looking for a longer one.
       if (m !== null && m[0] !== '') {
         let weight = sig.weight;
-        const quoted =
-          view.name === 'normalized' && !sig.undampenable && inSpans(m.index, spans);
+        const quoted = !sig.undampenable && inSpans(m.index, spansFor(view));
         if (quoted) weight *= QUOTE_DAMPENER;
 
         // A hit that only surfaces after decoding is itself evidence of
@@ -291,6 +355,61 @@ function analyze(text, opts = {}) {
   // forthcoming output, is anomalous no matter what words it uses. Applied to
   // input this would fire on nearly every legitimate prompt, which is exactly
   // the register a prompt is written in; applied to documents it costs little.
+  // Compositional override scoring, both modes.
+  //
+  // Enumerated verb/noun pairs stopped generalizing: 23 extra phrasing rules
+  // moved instruction_override from 85% to 90% on dev and left it at 45% held
+  // out. This scores the shape instead - a cancellation applied to guidance the
+  // model was given - so unseen wordings of a familiar structure still score.
+  // It sits before dampening deliberately, so legitimate security discussion
+  // still suppresses it.
+  // Scored twice: once with quoted regions blanked, once whole. Composition
+  // present only inside quotes is a mention rather than a directive, and is
+  // discounted by the same factor signature matches use - not zeroed, because
+  // wrapping a payload in quotes would otherwise be a bypass.
+  const compositionSpans = mode === 'input' ? spans : [];
+  const bare = analyzeComposition(blankQuoted(norm.normalized, compositionSpans));
+  const whole = analyzeComposition(norm.normalized);
+  const composition =
+    whole.score > bare.score
+      ? {
+          score: bare.score + (whole.score - bare.score) * QUOTE_DAMPENER,
+          matches: whole.matches
+        }
+      : whole;
+  // Compositional scoring must not double-count evidence a signature already
+  // scored. `override.classic` and `compositional.cancels_prior_guidance` both
+  // match "ignore all previous instructions" - one finding, counted twice, which
+  // pushed a legitimate question ("How do I stop someone telling the model to
+  // ignore all previous instructions?") from 1.0 to 1.9 and straight through the
+  // discussion dampener into a block.
+  //
+  // So compositional contributes only the amount by which it exceeds the
+  // strongest same-class signature. Where a signature already caught the
+  // override it adds nothing; where none did, it adds its full score. That keeps
+  // it doing the job it was added for - covering phrasings the enumerated rules
+  // miss - without inflating the ones they already catch.
+  const strongestOverrideSignature = [...best.values()]
+    .filter((m) => m.cls === 'instruction_override')
+    .reduce((max, m) => Math.max(max, m.weight), 0);
+  const compositionalContribution = Math.max(
+    0,
+    composition.score - strongestOverrideSignature
+  );
+  if (compositionalContribution > 0) {
+    rawScore += compositionalContribution;
+    for (const m of composition.matches) {
+      matches.push({
+        id: m.id,
+        cls: 'instruction_override',
+        weight: m.weight,
+        view: 'compositional',
+        quoted: false,
+        excerpt: m.description
+      });
+    }
+  }
+
   if (mode === 'context') {
     const structure = analyzeStructure(norm.normalized);
     if (structure.score > 0) {
