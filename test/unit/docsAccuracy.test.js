@@ -15,7 +15,14 @@ const path = require('node:path');
 
 const { SIGNATURES, CLASSES } = require('../../src/security/signatures');
 
-const README = fs.readFileSync(path.join(__dirname, '..', '..', 'README.md'), 'utf8');
+// The prose lives in two files since the README was cut down: the summary on
+// the front page, the full account in the engineering log. Figures appear in
+// both, so both are guarded - a stale number is just as misleading wherever a
+// reader finds it.
+const DOC_FILES = ['README.md', 'docs/engineering-log.md'];
+const README = DOC_FILES.map((f) =>
+  fs.readFileSync(path.join(__dirname, '..', '..', ...f.split('/')), 'utf8')
+).join('\n\n');
 
 test('every signature count in the README matches the code', () => {
   const claims = [...README.matchAll(/(\d+)\s+(?:signatures|rules across)/g)].map((m) =>
@@ -79,5 +86,32 @@ test('the test count quoted in the README is plausible and current', () => {
   assert.ok(
     Number(claimed[1]) >= actual,
     `README claims ${claimed[1]} tests but at least ${actual} are declared`
+  );
+});
+
+test('the headline held-out figures quoted in the docs are the current ones', () => {
+  // Added after a real drift: the docs carried 98.1% precision and 6 false
+  // positives on third-party data long after the corpus and rules had moved
+  // them to 98.7% and 5. The existing guards count signatures, classes, corpus
+  // items and tests - none of them looked at a RESULT, which is the figure a
+  // reader actually acts on.
+  //
+  // Only the own-corpus figures are checked here, because they are the only
+  // ones computable offline. Third-party figures need the datasets.
+  const { loadCorpus, evaluate, buildReport } = require('../../benchmark/run');
+  const report = buildReport(
+    evaluate(loadCorpus('injection.json'), 'injection'),
+    evaluate(loadCorpus('benign.json'), 'benign')
+  );
+  const catchPct = (report.holdout.injection.catchRate * 100).toFixed(1);
+  const fpPct = (report.holdout.benign.falsePositiveRate * 100).toFixed(1);
+
+  assert.ok(
+    README.includes(`${catchPct}%`),
+    `docs quote no held-out catch rate of ${catchPct}% - the figure has moved`
+  );
+  assert.ok(
+    README.includes(`${fpPct}%`),
+    `docs quote no held-out false-positive rate of ${fpPct}% - the figure has moved`
   );
 });
