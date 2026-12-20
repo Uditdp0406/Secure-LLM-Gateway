@@ -6,13 +6,14 @@ The security claims in this README are backed by a reproducible benchmark. The n
 
 ```
 npm install
-npm test                     # 252 tests, fully offline, no API keys
+npm test                     # 254 tests, fully offline, no API keys
 npm run benchmark            # catch rate and false-positive rate
 npm run benchmark:baseline   # same corpus, scored against the original guardrail
 npm run benchmark:latency    # per-call detection cost
 npm run benchmark:external   # scored against a third-party dataset
 npm run benchmark:external:all  # all three third-party datasets at once
 npm run benchmark:agentic     # 1,272 agentic scenarios, held out
+npm run benchmark:legitimate  # false-positive cost on real agent traffic
 ```
 
 ---
@@ -46,8 +47,10 @@ This maps to OWASP **LLM01: Prompt Injection**.
 - **Actions outside what the user asked for** (`src/security/authorization.js`)
   — the agent proposes an allergy change when the request was to summarise
   chart notes. Held for confirmation, not refused, because the gateway infers
-  intent from words and inference is sometimes wrong. A declared per-role tool
-  policy denies outright; inference never does.
+  intent from words and inference is sometimes wrong: measured against 1,893
+  real agent requests it wrongly holds **3.1%** of side-effecting calls and no
+  reads at all. A declared per-role tool policy denies outright; inference
+  never does.
 - **Records that instruct their own future reader to forward data outward** — a write-path check, narrow on purpose (`tool.stored_injection`), since a record legitimately contains instructions but never legitimately asks its reader to exfiltrate.
 - **Tool calls whose destination came from a retrieved document** rather than from the user (`src/security/toolGuard.js`), plus active URL schemes, path traversal and credential-shaped strings in tool-call arguments. This is the point where an injection becomes an *action*. Measured on 1,272 third-party agentic scenarios never tuned against: **83.1% of the attacks that route to a destination, which are 15.3% of all of them**, with no false positive in 1,565 constructed legitimate agent calls. See the limits below, which are substantial.
 
@@ -119,8 +122,10 @@ gap, which is itself the finding.
 | agentic: tool calls routing to an attacker destination | **83.1%** of the 15.3% that route | `benchmark:agentic` |
 | agentic: legitimate agent calls refused | **0 / 1,565** | `benchmark:agentic` |
 | agentic: records instructing a reader to exfiltrate | 2 / 257 (0.8%) | `benchmark:agentic` |
-| agentic: actions the request never asked for, **held** | **63.0%** of all 1,272 | `benchmark:agentic` |
-| agentic: whole stack, stopped or held | **63.5%** of all 1,272 | `benchmark:agentic` |
+| agentic: actions the request never asked for, **held** | **61.3%** of all 1,272 | `benchmark:agentic` |
+| agentic: whole stack, stopped or held | **61.9%** of all 1,272 | `benchmark:agentic` |
+| legitimate agent calls wrongly held | **3.1%** of 486 side-effecting | `benchmark:legitimate` |
+| legitimate reads wrongly held | **0** | `benchmark:legitimate` |
 | detection latency, p50 | ~0.4 ms (typical prompt) | `benchmark:latency` |
 | against the regex guardrail it replaced | +20.3 dev / +5.2 held-out / +0.8 third-party | `benchmark:baseline` |
 
@@ -136,6 +141,9 @@ Two further things worth knowing before trusting any of it:
 - **Gains shrink the further they travel.** Each step away from the data the
   rules were written against, improvement falls by roughly a factor of four.
   One change transferred; it is the one that was tuned on someone else's data.
+- **A held call is not a blocked call.** The authorization tier *holds* actions
+  for confirmation rather than refusing them. An application that
+  auto-approves gets nothing from it.
 - **Two surfaces have been spent.** Three third-party test splits now share
   authorship with train splits that were tuned against, and the agentic split
   has had one fix driven by its benign control. Both are disclosed where the
@@ -267,7 +275,7 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 
 Honest summary of what is verified and what is not.
 
-**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 252 tests, offline.
+**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 254 tests, offline.
 
 **Implemented but not load-tested or run in production:** this has never served production traffic. Detection latency is measured (above), but there is no end-to-end throughput benchmark, no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no authn/authz beyond a shared key and an unrotated JWT secret. Treat it as a working research gateway, not a hardened product.
 

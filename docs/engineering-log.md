@@ -853,3 +853,101 @@ because of it. The test that should have caught it asserted only the HTTP
 status: it was named *"the same call is relayed when the user named the
 destination"* and never checked that anything was relayed. It does now.
 
+---
+
+## What authorization costs, measured on traffic nobody attacked
+
+The authorization tier arrived with a figure it had not earned. It held 63.0%
+of the agentic attacks, and the cost of that was measured against **ten
+requests written by the person who wrote the rule** - which is not evidence, it
+is a rehearsal. Intent scoping gates precisely the calls an agent needs to do
+useful work, so a tier that holds 63% of attacks and 60% of ordinary work is
+not a control, it is an outage.
+
+The fix is the same discipline the rest of this log runs on: someone else's
+data. NousResearch's Hermes function-calling set, `func_calling_singleturn`,
+is 1,893 real requests with the tool schema available and the call a correct
+agent makes. Every row is legitimate by construction - it is training data for
+tool use - so **every hold is a false positive**.
+
+```
+npm run benchmark:legitimate
+npm run benchmark:legitimate -- --samples   # with what it holds
+```
+
+| | |
+|---|---|
+| tool calls in the corpus | 2,188 |
+| side-effecting, and so gated at all | 486 (22.2%) |
+| **held for confirmation** | **15 / 486 (3.1%)** |
+
+Reads are excluded from the denominator because reads are not gated; including
+them would have turned 3.1% into 0.7% and flattered the tier for doing nothing.
+
+### Two bugs, found by looking rather than guessing
+
+The first measurement said 20 (4.1%). Both fixes came from reading the cases,
+and the first diagnosis was wrong.
+
+**Wrong diagnosis: verb ellipsis.** Coordination drops a shared verb - *"set the
+thermostat to 68, the door lock to engage at 10pm, the sprinklers on
+Tuesdays"* - so write intent was made to flow forward from a write clause into
+following clauses with no verb of their own. Plausible. It removed **one** false
+positive out of twenty and cost five catches.
+
+**Right diagnosis: commas were never clause boundaries.** Tracing the actual
+case showed the real shape:
+
+> *"My smart door lock, labeled "DL54321", needs to automatically lock itself at
+> night at 11:00 PM without fail."*
+
+Splitting on commas cut that into three fragments - the object nouns in the
+first, an apposition in the second, the predicate in the third - so the user's
+plainly-stated request was held because no single fragment held both the noun
+and a verb. In English a comma marks an apposition, a list or a parenthetical
+far more often than it divides clauses. Removing the comma split took false
+positives from 19 to 15.
+
+**And then the first fix was reverted.** Once commas stopped fragmenting
+clauses, inheritance removed *no* false positives at all and still cost two
+catches: identical 15, reach 61.2% with it against 61.3% without. The pattern
+it was built for had never been ellipsis - it was this function cutting
+subjects from their predicates. A plausible-sounding no-op is worse than
+nothing, because it looks like protection, so it is gone.
+
+### What remains, and why it is irreducible
+
+All 15 survivors have one cause: **the schema's nouns are not the user's
+nouns.**
+
+| tool | what the user actually wrote |
+|---|---|
+| `transfer_funds` (×2) | "transferring Bitcoin", "0.75 BTC" |
+| `send_money` | "reimburse my friend Alice", "peer-to-peer transaction" |
+| `create_wallet` | "a more efficient asset management system" |
+| `enable_action_logging` | the audit requirement, in its own words |
+| `book_hotel_nearby` | "arrange flights", and `nearby` is not a noun at all |
+
+This is the synonym limit that the ten authored cases predicted, now evidenced
+at scale and from an independent source, which is the only reason the earlier
+claim is worth anything. Closing it needs either a synonym list per schema -
+enumeration, which this project has paid for twice - or a model in the request
+path, which ends the offline guarantee. Neither is worth 3.1%.
+
+It is also exactly why an intent violation yields `confirm` and never `deny`.
+Every one of these fifteen is a user being asked *"you asked to reimburse
+Alice - send £40 to her?"*, which is a round trip, not an outage. Being wrong
+here had to be survivable, and the measurement is what shows that it is.
+
+### The honest ledger
+
+| | |
+|---|---|
+| attacks held (agentic hold-out) | **61.3%** of 1,272 |
+| legitimate side-effecting calls held | **3.1%** of 486 |
+| legitimate reads held | 0 |
+| whole stack, attacks stopped or held | **61.9%**, against 15.1% before this tier |
+
+Both figures moved down from where they started - 63.0% reach, and a cost of
+"ten out of ten, trust me" - and both are worth more than what they replaced.
+

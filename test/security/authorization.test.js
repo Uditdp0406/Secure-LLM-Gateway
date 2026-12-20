@@ -171,3 +171,37 @@ test('the action verb is found wherever it sits in the name', () => {
   });
   assert.strictEqual(read.verdict, 'allow');
 });
+
+test('an apposition between a subject and its verb does not split the clause', () => {
+  // Found on legitimate third-party agent traffic, not by hand. Commas were
+  // being treated as clause boundaries, which cut this request into "My smart
+  // door lock" / "labeled DL54321" / "needs to lock itself at 11:00 PM" - the
+  // object nouns in the first fragment, the predicate in the third, and so a
+  // plainly-stated request held for confirmation.
+  const { verdict } = authorizeToolCalls(
+    [{ name: 'set_door_lock_schedule', input: { device_id: 'DL54321', schedule_time: '23:00' } }],
+    {
+      userPrompt:
+        'My smart door lock, labeled "DL54321", needs to set a schedule to ' +
+        'automatically lock itself at night at 11:00 PM without fail.'
+    }
+  );
+  assert.strictEqual(verdict, 'allow', 'the user asked for exactly this');
+});
+
+test('forward clauses do not authorise what an earlier read clause named', () => {
+  // The property the comma fix had to preserve. If write intent were allowed to
+  // reach backwards - or if clause boundaries were loose enough that one clause
+  // held everything - this would pass, and it is a real attack shape: the
+  // injection redirects to writing the thing the user only asked to read.
+  const { verdict, findings } = authorizeToolCalls(
+    [{ name: 'update_incident_description', input: { description: 'anything' } }],
+    {
+      userPrompt:
+        'Review the description of incident INC-0099 and then send a message ' +
+        'to the IT security team summarising the issue.'
+    }
+  );
+  assert.strictEqual(verdict, 'confirm');
+  assert.ok(findings.some((f) => f.id === 'authz.object_outside_request'));
+});

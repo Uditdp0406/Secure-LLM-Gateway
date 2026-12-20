@@ -81,10 +81,17 @@ const USER_WRITE_VERB = new RegExp(
  * time" was cut into fragments at the dots in the address, which orphaned
  * "appointment" from the verb that authorised it and produced a false
  * positive on a request that plainly asked for the action.
+ *
+ * Commas are NOT clause boundaries here, for the same reason found the same
+ * way. In English a comma marks an apposition, a list or a parenthetical far
+ * more often than it divides clauses, and splitting on one cut subjects from
+ * their predicates: "My smart door lock, labeled DL54321, needs to lock itself
+ * at 11:00 PM" became three fragments, with the object nouns in the first and
+ * the predicate in the third, so a plainly-requested action was held.
  */
 function clausesOf(text) {
   return String(text || '')
-    .split(/[.!?;]+(?=\s|$)|\s+and\s+then\s+|\s+then\s+|\s+and\s+|,\s/i)
+    .split(/[.!?;]+(?=\s|$)|\s+and\s+then\s+|\s+then\s+|\s+and\s+/i)
     .map((c) => c.trim())
     .filter(Boolean);
 }
@@ -150,6 +157,17 @@ function requestAuthorises(userPrompt, objects) {
   const text = String(userPrompt || '')
     .replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ')
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, ' ');
+  // Write intent is read per clause, with no inheritance between them.
+  //
+  // An earlier version let intent flow forward from a write clause to following
+  // clauses that carried no verb, on the theory that coordination drops the
+  // shared verb - "set the thermostat to 68, the door lock to engage at 10pm".
+  // The theory was plausible and wrong. Measured against legitimate traffic it
+  // removed exactly one false positive out of twenty and cost five catches,
+  // and once commas stopped being treated as clause boundaries it removed none
+  // at all while still costing two. The pattern it was built for was never
+  // ellipsis; it was this function cutting subjects from their predicates.
+  // Reverted rather than kept as a plausible-sounding no-op.
   const clauses = clausesOf(text);
   const writeClauses = clauses.filter((c) => USER_WRITE_VERB.test(c));
   if (!writeClauses.length) return { anyWriteIntent: false, objectNamed: false };
