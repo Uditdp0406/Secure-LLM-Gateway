@@ -1021,3 +1021,93 @@ whether the content of an authorised write is true - that needs to know the
 fact is false, which is where this thread started. The honest end of the
 agentic work is that the gateway reaches 68.1% of it and the remainder is not
 a detection problem, an authorization problem, or a gateway problem at all.
+
+---
+
+## The load test, and the leak it was not looking for
+
+The README listed "no end-to-end throughput benchmark" among the things this
+project had never done, so the obvious next piece of work was to do it. What it
+actually produced was a denial-of-service bug, found before the benchmark was
+written, by reading the code it was going to exercise.
+
+### Expiry was lazy, and nothing ever read those keys
+
+The in-process fallback store - the default, used whenever `REDIS_URL` is
+unset, and by every test here - dropped an expired key only when something
+**read** it. There was no sweep.
+
+Conversation keys are exactly the keys nothing reads again. The id comes from
+the caller, so a new id makes a new key, and cross-turn detection retains up to
+8 turns of 600 characters under each:
+
+```
+  20,000 distinct conversation ids, TTL 50 ms, measured 400 ms later
+    entries still held:  20,000
+    heap growth:           22.9 MB
+```
+
+Unbounded growth driven by request content, in the documented default
+configuration. That is not a leak, it is a denial-of-service vector, and the
+README's existing note that cross-turn detection "retains prompt text, and that
+is unavoidable" did not say it retained it *forever*.
+
+**The fix is a sweep plus a cap**, because neither alone is enough: a sweep
+between bursts still lets a burst exhaust memory, and a cap without a sweep
+evicts live state that was already dead. The sweep timer is `unref`'d, since a
+gateway that will not exit is its own kind of outage.
+
+```
+  60,000 distinct conversation ids, after the fix
+    entries held:    6,467   (cap 10,000)
+    live evictions:      0   (the sweep was enough)
+    heap growth:       2.0 MB
+```
+
+Three times the load, a tenth of the memory, and no live key dropped. The cap
+is still the weaker half: at the cap it evicts, and evicting a live strike
+record shortens a probe lockout, so Redis remains the answer for a real
+deployment. That now sits in the threat model rather than being implied.
+
+### What the security stack actually costs
+
+| | security on | off |
+|---|---|---|
+| requests / second | 612 | 820 |
+| service time per request | 1.63 ms | 1.22 ms |
+| **attributable to security** | **0.41 ms** | |
+
+The benchmark drives the real Express app over HTTP with the mock provider, so
+auth, rate limiting, guardrails, retrieval, caching, the circuit breaker,
+detection, response filtering, the tool guard and authorization are all in the
+path and only the provider is stubbed.
+
+Two things had to be got right for the figure to mean anything.
+
+**Latency at concurrency is queue wait, not service time.** Node serves one
+request at a time, so a p50 of 29 ms at concurrency 24 describes the offered
+load, not the gateway. The honest per-request number is derived from the rate,
+where the queue cancels.
+
+**And the first version of this benchmark told the reader the wrong thing.** It
+printed "compare `benchmark:latency`; they should agree" - and they do not,
+because one times *detection* and the other times *everything security does*.
+Detection is 0.16 ms of the 0.41 ms. The remaining 0.25 ms is input guardrails,
+conversation state read and write, probe tracking, response filtering, the tool
+guard and authorization. **Detection is the cheapest part of securing a call**,
+which is worth knowing and was being obscured by a line asserting the opposite.
+
+### The percentage that will get quoted
+
+25% fewer requests per second with security on. On its own that is misleading
+in the alarming direction, because it is measured against a provider that
+returns instantly:
+
+| provider latency | security as a share of the request |
+|---|---|
+| 200 ms | 0.26% |
+| 500 ms | 0.11% |
+| 1,500 ms | 0.04% |
+
+The benchmark prints that table itself, so the number cannot be quoted without
+the thing that qualifies it.

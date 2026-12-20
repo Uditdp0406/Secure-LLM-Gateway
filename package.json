@@ -17,6 +17,7 @@
     "benchmark:external:all": "node benchmark/external.js --all",
     "benchmark:agentic": "node benchmark/agentic.js",
     "benchmark:legitimate": "node benchmark/legitimate.js",
+    "benchmark:throughput": "node benchmark/throughput.js",
     "benchmark:tables": "node benchmark/tables.js"
   },
   "keywords": [

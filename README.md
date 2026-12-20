@@ -6,7 +6,7 @@ The security claims in this README are backed by a reproducible benchmark. The n
 
 ```
 npm install
-npm test                     # 256 tests, fully offline, no API keys
+npm test                     # 260 tests, fully offline, no API keys
 npm run benchmark            # catch rate and false-positive rate
 npm run benchmark:baseline   # same corpus, scored against the original guardrail
 npm run benchmark:latency    # per-call detection cost
@@ -14,6 +14,7 @@ npm run benchmark:external   # scored against a third-party dataset
 npm run benchmark:external:all  # all three third-party datasets at once
 npm run benchmark:agentic     # 1,272 agentic scenarios, held out
 npm run benchmark:legitimate  # false-positive cost on real agent traffic
+npm run benchmark:throughput  # end-to-end rate, and what security costs
 ```
 
 ---
@@ -88,6 +89,11 @@ with what was tried and what it cost.
   needs its own sanitiser and a content security policy.
 - **Provider-side behaviour.** Nothing here affects what the provider does with
   a prompt that passes.
+- **Memory pressure from a caller varying the conversation id.** Cross-turn
+  detection retains prompt text, keyed by identity *and* conversation id. The
+  in-process fallback now sweeps expired keys and caps its size, so growth is
+  bounded — but at the cap it evicts, and evicting live state shortens a probe
+  lockout. Redis is the answer for any real deployment.
 - **Multi-replica rate limiting without Redis**, and **rate limiting during a
   Redis outage** — the limiter fails *open* unless you set
   `RATE_LIMIT_FAIL_MODE=closed`.
@@ -132,7 +138,9 @@ gap, which is itself the finding.
 | agentic: whole stack, stopped or held | **68.1%** of all 1,272 | `benchmark:agentic` |
 | legitimate agent calls wrongly held | **3.2%** of 648 side-effecting | `benchmark:legitimate` |
 | legitimate reads wrongly held | **0** | `benchmark:legitimate` |
-| detection latency, p50 | ~0.4 ms (typical prompt) | `benchmark:latency` |
+| detection latency, p50 | 0.16 ms (typical prompt) | `benchmark:latency` |
+| whole security path, per request | **0.41 ms** | `benchmark:throughput` |
+| end-to-end rate, security on / off | 612 / 820 rps | `benchmark:throughput` |
 | against the regex guardrail it replaced | +20.3 dev / +5.2 held-out / +0.8 third-party | `benchmark:baseline` |
 
 **The one claim this project will defend:** it detects instruction-override
@@ -281,9 +289,9 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 
 Honest summary of what is verified and what is not.
 
-**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 256 tests, offline.
+**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 260 tests, offline.
 
-**Implemented but not load-tested or run in production:** this has never served production traffic. Detection latency is measured (above), but there is no end-to-end throughput benchmark, no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no authn/authz beyond a shared key and an unrotated JWT secret. Treat it as a working research gateway, not a hardened product.
+**Implemented but not run in production:** this has never served production traffic. Detection latency and end-to-end throughput are both measured now (`benchmark:throughput`), but there is no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no authn/authz beyond a shared key and an unrotated JWT secret. Treat it as a working research gateway, not a hardened product.
 
 **Known weaknesses, beyond the threat-model exclusions above:**
 

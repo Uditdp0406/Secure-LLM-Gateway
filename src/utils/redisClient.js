@@ -19,10 +19,65 @@ const Redis = require('ioredis');
 const config = require('./config');
 const logger = require('./logger');
 
+/**
+ * Keys the fallback will hold before it starts evicting. Reached only by a
+ * caller varying the conversation id, since everything else is keyed by
+ * identity.
+ */
+const MAX_KEYS = Number(process.env.FALLBACK_MAX_KEYS || 10000);
+const SWEEP_MS = Number(process.env.FALLBACK_SWEEP_MS || 60000);
+
 class InMemoryRedis {
-  constructor() {
+  constructor({ maxKeys = MAX_KEYS, sweepMs = SWEEP_MS } = {}) {
     this.store = new Map(); // key -> { value, expiresAt|null }
     this.isFallback = true;
+    this.maxKeys = maxKeys;
+    this.evictions = 0;
+
+    // Expiry here was lazy only: #live() drops an expired key when it is READ,
+    // and nothing else ever looked. A key written and never read again was
+    // therefore held forever - and conversation keys are exactly that, because
+    // the id comes from the caller and a new one produces a new key. Writing
+    // 20,000 of them left 20,000 entries and 22.9 MB resident long after every
+    // TTL had passed, which is unbounded growth driven by request content.
+    if (sweepMs > 0) {
+      this.sweepTimer = setInterval(() => this.sweep(), sweepMs);
+      // Never hold the process open for this. A gateway that will not exit is
+      // its own kind of outage, and the test suite would hang.
+      if (typeof this.sweepTimer.unref === 'function') this.sweepTimer.unref();
+    }
+  }
+
+  /** Drop everything already expired. Returns how many went. */
+  sweep() {
+    const now = Date.now();
+    let dropped = 0;
+    for (const [key, entry] of this.store) {
+      if (entry.expiresAt !== null && entry.expiresAt <= now) {
+        this.store.delete(key);
+        dropped++;
+      }
+    }
+    return dropped;
+  }
+
+  /**
+   * A sweep between bursts is not enough on its own, since a burst can exhaust
+   * memory before the next one runs. Over the cap, expired keys go first and
+   * then the oldest-written, which a Map gives in insertion order.
+   *
+   * Evicting a LIVE key weakens security state - a dropped strike record
+   * shortens a probe lockout - so the cap is set well above any legitimate
+   * working set, and Redis remains the answer for a real deployment.
+   */
+  #enforceCap() {
+    if (this.store.size <= this.maxKeys) return;
+    this.sweep();
+    for (const key of this.store.keys()) {
+      if (this.store.size <= this.maxKeys) break;
+      this.store.delete(key);
+      this.evictions++;
+    }
   }
 
   #live(key) {
@@ -44,6 +99,7 @@ class InMemoryRedis {
     if (mode && /^ex$/i.test(mode)) expiresAt = Date.now() + Number(ttl) * 1000;
     else if (mode && /^px$/i.test(mode)) expiresAt = Date.now() + Number(ttl);
     this.store.set(key, { value: String(value), expiresAt });
+    this.#enforceCap();
     return 'OK';
   }
 
@@ -54,6 +110,7 @@ class InMemoryRedis {
       value: String(next),
       expiresAt: entry ? entry.expiresAt : null
     });
+    this.#enforceCap();
     return next;
   }
 
