@@ -66,6 +66,12 @@ const config = {
     scanRetrievedContext: process.env.SECURITY_SCAN_CONTEXT !== 'false',
     // Inspect model responses for system-prompt leakage and secret egress.
     scanResponses: process.env.SECURITY_SCAN_RESPONSES !== 'false',
+    // Inspect tool calls the model proposes, before they are relayed to the
+    // application. This is where an injection becomes an action, and the
+    // strongest check available - whether a destination came from a
+    // retrieved document rather than the user - only works when this
+    // gateway performed the retrieval itself.
+    scanToolCalls: process.env.SECURITY_SCAN_TOOL_CALLS !== 'false',
     // Redact rather than reject when a response trips the output filter.
     redactResponses: process.env.SECURITY_REDACT_RESPONSES !== 'false',
     // PII redaction in responses. OFF by default: the email pattern in

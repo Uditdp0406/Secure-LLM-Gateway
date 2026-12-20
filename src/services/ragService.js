@@ -36,7 +36,7 @@ async function enrichPromptWithContext(prompt, meta = {}) {
   };
 
   if (!relevantChunks.length) {
-    return { prompt, report };
+    return { prompt, report, context: null };
   }
 
   const guarded = contextGuard.filterChunks(relevantChunks, meta);
@@ -61,7 +61,7 @@ async function enrichPromptWithContext(prompt, meta = {}) {
   if (!guarded.contextBlock) {
     // Every retrieved chunk was rejected. Answer without grounding rather than
     // forwarding attacker-controlled text.
-    return { prompt, report };
+    return { prompt, report, context: null };
   }
 
   const finalPrompt = [
@@ -74,7 +74,9 @@ async function enrichPromptWithContext(prompt, meta = {}) {
     prompt
   ].join('\n');
 
-  return { prompt: finalPrompt, report };
+  // `context` is handed on so the tool guard can tell a destination the
+  // user chose from one a retrieved document chose.
+  return { prompt: finalPrompt, report, context: guarded.contextBlock };
 }
 
 module.exports = { enrichPromptWithContext };

@@ -23,6 +23,7 @@ const CircuitBreaker = require('../utils/circuitBreaker');
 const cacheService = require('../utils/cacheService');
 const ragService = require('../services/ragService');
 const outputFilter = require('../security/outputFilter');
+const toolGuard = require('../security/toolGuard');
 const { SPOTLIGHT_HEADER } = require('../security/contextGuard');
 
 class Gateway {
@@ -74,6 +75,9 @@ class Gateway {
     let finalPrompt = prompt;
     let ragUsed = false;
     let ragReport = null;
+    // Retained for tool-call provenance: the only text known not to be the
+    // user's own. Null whenever this gateway did not do the retrieval.
+    let ragContext = null;
 
     if (options.useRag && config.rag?.enabled) {
       const enriched = await ragService.enrichPromptWithContext(prompt, {
@@ -81,6 +85,7 @@ class Gateway {
       });
       finalPrompt = enriched.prompt;
       ragReport = enriched.report;
+      ragContext = enriched.context || null;
       ragUsed = true;
     }
 
@@ -195,6 +200,46 @@ class Gateway {
         response.text = filtered.text;
       }
 
+      // ==========================
+      // Tool-call inspection
+      // ==========================
+      // The point where an injection becomes an action. Input filtering never
+      // sees a tool call and the output filter sees only prose, so a document
+      // that persuaded the model to act is invisible to both. The gateway
+      // cannot sandbox the application, but it can decline to relay the call.
+      let toolSecurity = null;
+
+      if (
+        config.security.enabled &&
+        config.security.scanToolCalls &&
+        Array.isArray(response.toolCalls) &&
+        response.toolCalls.length
+      ) {
+        const inspected = toolGuard.inspectToolCalls(response.toolCalls, {
+          // Provenance needs to know which bytes were not the user's. Where
+          // the application did its own retrieval, this is null and the
+          // provenance rule stands down rather than guessing.
+          untrustedContext: ragContext,
+          userPrompt: prompt,
+          allowedHosts: config.security.egressAllowedHosts || [],
+          requestId
+        });
+
+        if (inspected.verdict === 'block') {
+          throw new ValidationError(
+            'Response withheld: a proposed tool call was rejected',
+            { findings: inspected.findings.map((f) => f.id) }
+          );
+        }
+
+        if (inspected.findings.length) {
+          toolSecurity = {
+            verdict: inspected.verdict,
+            findings: inspected.findings.map((f) => f.id)
+          };
+        }
+      }
+
       const outputTokens =
         response.usage?.completionTokens || 0;
       const totalTokens =
@@ -228,6 +273,7 @@ class Gateway {
           ragUsed,
           ...(ragReport ? { rag: ragReport } : {}),
           ...(responseSecurity ? { responseFilter: responseSecurity } : {}),
+          ...(toolSecurity ? { toolCalls: toolSecurity } : {}),
           cache: 'MISS'
         }
       };
