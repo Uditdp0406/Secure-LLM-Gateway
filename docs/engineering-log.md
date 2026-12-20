@@ -1371,3 +1371,80 @@ to close will see why it is not one. The README carries the same note. The
 honest summary is that **18.3% is a property of that corpus, not of the
 detector**, and the tiers that actually defend this threat are provenance and
 authorization - which is why they were built.
+
+---
+
+## Soaking the fix, and finding what it traded away
+
+The fallback store's sweep and cap were only ever measured by calling
+`appendTurn` directly in a bare process. Two things were therefore unverified,
+and both fail quietly: whether the sweep timer fires at all inside a running
+server - it is `unref`'d, which is correct and also precisely how a timer ends
+up never running - and whether memory truly plateaus rather than growing more
+slowly.
+
+`benchmark:soak` drives the real server with a **new `conversationId` on every
+request**, which is the shape that defeated lazy expiry, and samples the store
+and the heap as it goes.
+
+**The sweep fires.** With a TTL short enough to expire during the run:
+
+```
+   elapsed  requests   store  evicted
+       15s      9760    7963        0
+       30s     21664    8408        0
+       45s     33792    7730        0
+```
+
+33,792 distinct conversations, the store holding steady around 8,000, and
+**zero evictions** - the sweep did all the work before the cap was ever needed.
+
+**And with the real 15-minute TTL, where nothing expires inside a short run, the
+cap does it instead:** the store climbs to exactly 10,000 and pins there, heap
+oscillating with GC but not trending. Bounded, as intended.
+
+### What the soak made visible
+
+```
+       20s     12080   10000     2082
+       ...
+      130s     59808   10000    49815
+```
+
+Roughly **50,000 live keys evicted in 130 seconds**. The cap had turned a
+memory-exhaustion problem into an **eviction** problem, and the keys in that
+store are not interchangeable:
+
+| prefix | how many | what losing one costs |
+|---|---|---|
+| `convo:` | many | cross-turn detection on one conversation |
+| `probe:` | few | a strike record, and a lockout meant to last 24 hours |
+| `rate_limit:` | few | a counter, so somebody's limit resets |
+
+Evicting in plain insertion order let the noisiest class flush the others. At
+the default 60 rpm a single identity writes about **86,400 conversation keys a
+day** against a 10,000 cap - so it could flush its own strike record within a
+few hours and defeat the lockout by being patient rather than clever. No
+cleverness, no burst, nothing a rate limit would notice.
+
+### The class doing the flooding pays for itself
+
+Eviction now takes the oldest key from whichever prefix is **most populous**. A
+conversation flood makes `convo:` the biggest class and is funded from it; a
+flood of anything else behaves the same way, since nothing is special-cased.
+
+```
+  5,000 convo keys against a cap of 200
+    store size         200
+    evictions        4,802
+    probe:attacker   intact
+    rate_limit:...   intact
+```
+
+Re-soaked against the real server afterwards: 32,464 requests, store pinned at
+the cap, 22,465 evictions - now all from the flooding class - and heap flat
+across the run at 121.0 MB in the first half against 128.4 MB in the second.
+
+This does not make the in-process fallback safe for a real deployment, and
+nothing here pretends otherwise. What it fixes is narrower and worth having:
+**one caller no longer chooses which of everyone's state gets dropped.**

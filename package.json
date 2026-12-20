@@ -19,6 +19,7 @@
     "benchmark:legitimate": "node benchmark/legitimate.js",
     "benchmark:throughput": "node benchmark/throughput.js",
     "benchmark:redos": "node benchmark/redos.js",
+    "benchmark:soak": "node benchmark/soak.js",
     "benchmark:tables": "node benchmark/tables.js"
   },
   "keywords": [

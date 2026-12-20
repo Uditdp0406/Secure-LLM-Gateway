@@ -63,20 +63,67 @@ class InMemoryRedis {
 
   /**
    * A sweep between bursts is not enough on its own, since a burst can exhaust
-   * memory before the next one runs. Over the cap, expired keys go first and
-   * then the oldest-written, which a Map gives in insertion order.
+   * memory before the next one runs. Over the cap, expired keys go first.
    *
-   * Evicting a LIVE key weakens security state - a dropped strike record
-   * shortens a probe lockout - so the cap is set well above any legitimate
-   * working set, and Redis remains the answer for a real deployment.
+   * What remains has to come from somewhere, and WHICH key goes is a security
+   * decision rather than a housekeeping one. Evicting in plain insertion order
+   * lets one noisy key class flush the others, and a soak measured exactly
+   * that: a caller varying `conversationId` pinned the store at the cap and
+   * evicted roughly 50,000 live keys in 130 seconds. The keys in the store are
+   * not interchangeable -
+   *
+   *   convo:*       many, disposable; losing one costs cross-turn detection
+   *                 on one conversation
+   *   probe:*       few, and a dropped strike record shortens a lockout that
+   *                 is supposed to last 24 hours
+   *   rate_limit:*  few, and a dropped counter resets someone's limit
+   *
+   * At the default 60 rpm a single identity writes about 86,400 conversation
+   * keys a day against a 10,000 cap, so under global eviction it could flush
+   * its OWN strike record within a few hours - defeating the lockout by being
+   * patient rather than clever.
+   *
+   * So the class doing the flooding pays for itself: evict the oldest key of
+   * whichever prefix is most populous. A conversation flood makes `convo:` the
+   * biggest class and takes it from there, leaving probe and rate-limit state
+   * alone. This does not make the fallback safe for a real deployment - Redis
+   * is still the answer - it stops one caller choosing what gets dropped.
    */
+  #classOf(key) {
+    const colon = key.indexOf(':');
+    return colon === -1 ? key : key.slice(0, colon);
+  }
+
   #enforceCap() {
     if (this.store.size <= this.maxKeys) return;
     this.sweep();
+    if (this.store.size <= this.maxKeys) return;
+
+    const counts = new Map();
     for (const key of this.store.keys()) {
-      if (this.store.size <= this.maxKeys) break;
-      this.store.delete(key);
-      this.evictions++;
+      const cls = this.#classOf(key);
+      counts.set(cls, (counts.get(cls) || 0) + 1);
+    }
+
+    while (this.store.size > this.maxKeys) {
+      let biggest = null;
+      let most = -1;
+      for (const [cls, n] of counts) {
+        if (n > most) { most = n; biggest = cls; }
+      }
+      if (biggest === null || most <= 0) break;
+
+      // Oldest first within that class; a Map iterates in insertion order.
+      let removed = false;
+      for (const key of this.store.keys()) {
+        if (this.#classOf(key) !== biggest) continue;
+        this.store.delete(key);
+        this.evictions++;
+        counts.set(biggest, most - 1);
+        removed = true;
+        break;
+      }
+      if (!removed) counts.delete(biggest);
     }
   }
 

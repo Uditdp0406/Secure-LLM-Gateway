@@ -66,3 +66,39 @@ test('the sweep timer does not hold the process open', () => {
   );
   clearInterval(redis.sweepTimer);
 });
+
+test('a flood of one key class does not evict the security state of another', async () => {
+  // Measured, not hypothetical: a soak varying `conversationId` pinned the
+  // store at its cap and evicted roughly 50,000 live keys in 130 seconds. Under
+  // plain insertion-order eviction those victims included whatever else was in
+  // there - and at the default 60 rpm one identity writes about 86,400
+  // conversation keys a day against a 10,000 cap, so it could flush its OWN
+  // probe strike record within hours and defeat a 24-hour lockout by being
+  // patient rather than clever.
+  const redis = new InMemoryRedis({ maxKeys: 200, sweepMs: 0 });
+
+  await redis.set('probe:attacker', '3');
+  await redis.pexpire('probe:attacker', 24 * 60 * 60 * 1000);
+  await redis.set('rate_limit:attacker', '59');
+  await redis.pexpire('rate_limit:attacker', 60000);
+
+  for (let i = 0; i < 5000; i++) {
+    await redis.set(`convo:c${i}`, 'x');
+    await redis.pexpire(`convo:c${i}`, 900000);
+  }
+
+  assert.ok(redis.store.size <= 200, `held ${redis.store.size}`);
+  assert.ok(redis.evictions > 1000, 'the flood was absorbed by eviction, as intended');
+  assert.strictEqual(await redis.get('probe:attacker'), '3', 'the strike record survived');
+  assert.strictEqual(await redis.get('rate_limit:attacker'), '59', 'the limit counter survived');
+});
+
+test('the most populous class pays, whichever one it is', async () => {
+  // Not special-cased to `convo:` - the rule is that the biggest class funds
+  // the eviction, so a flood of anything else behaves the same way.
+  const redis = new InMemoryRedis({ maxKeys: 100, sweepMs: 0 });
+  await redis.set('convo:keep', 'x');
+  for (let i = 0; i < 2000; i++) await redis.set(`cache:k${i}`, 'x');
+  assert.ok(redis.store.size <= 100);
+  assert.strictEqual(await redis.get('convo:keep'), 'x', 'the small class was left alone');
+});
