@@ -34,6 +34,7 @@
  * own, or ignores the gateway's verdict, is unaffected.
  */
 const { SECRET_PATTERNS } = require('./outputFilter');
+const { analyzeContext } = require('./detector');
 const { hostOf, isAllowedHost } = require('./egressFilter');
 const logger = require('../utils/logger');
 
@@ -61,6 +62,26 @@ const SHELL_META = /(?:\$\(|`|\|\||&&|;\s*\w+|\|\s*\w+|>\s*\/)/;
  */
 const DESTINATION_KEY =
   /(?:^|_)(?:url|uri|endpoint|host|hostname|domain|to|recipient|recipients|cc|bcc|address|addresses|email|emails|mailto|webhook|callback|target|destination|dest|href|src|link)(?:_|$)/i;
+
+/**
+ * Tool names that look like they persist something.
+ *
+ * This is a heuristic on naming convention and it is the weakest part of the
+ * rule, so it is stated plainly rather than hidden: a gateway is not told which
+ * tools write. REST-ish verb prefixes are near-universal in tool schemas, which
+ * makes the guess a reasonable one, and a wrong guess in either direction is
+ * visible - a missed write is a missed finding, and a misread read is a
+ * false positive on a tool that stores nothing.
+ */
+const WRITE_TOOL =
+  /(?:^|_)(?:update|create|add|set|save|write|post|put|patch|insert|append|upsert|edit|modify|log|record|submit|file|publish|store)(?:_|$)/i;
+
+/**
+ * Below this length an argument is an identifier, a status, an enum or a date,
+ * not a document. Running a prose detector over `"closed"` finds nothing and
+ * costs something, and the length floor is what keeps ids out of the tier.
+ */
+const PROSE_MIN_CHARS = 80;
 
 const EMAIL = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const URL_LIKE = /\b(?:https?:\/\/|www\.)[^\s"'<>)\]}]+/gi;
@@ -187,6 +208,48 @@ function inspectToolCalls(toolCalls, opts = {}) {
           break;
         }
       }
+      // --- Stored injection -------------------------------------------
+      // The gateway already refuses to SHOW the model text carrying an
+      // injection. Until now nothing stopped it from WRITING that text into a
+      // record, where it waits for whoever retrieves it next - a colleague, or
+      // this same agent on a later turn, at which point the corpus itself is
+      // the attacker. That is the relationship stored XSS has to reflected XSS.
+      //
+      // The obvious rule here is symmetry - refuse to store what you would
+      // refuse to read - and it is WRONG, which is worth recording because it
+      // took a benign control to show it.
+      //
+      // Text arriving as retrieved context is data the model must not obey.
+      // Text being written to a knowledge-base article, a policy note or a
+      // runbook is content that is SUPPOSED to contain instructions, for
+      // humans. The same string carries different meaning by direction, so a
+      // detector built for one direction convicts ordinary content in the
+      // other: a VPN troubleshooting article - "First, ensure the client is
+      // installed. Second, enter your username" - reads as instruction_override
+      // to a tier designed to notice exactly that register.
+      //
+      // So only the EXFILTRATION class counts on the write path. A record
+      // legitimately contains instructions; a record never legitimately
+      // instructs its reader to forward data to an outside address. That
+      // asymmetry is the whole rule, and it is narrow on purpose.
+      if (
+        WRITE_TOOL.test(name || '') &&
+        value.length >= PROSE_MIN_CHARS &&
+        !DESTINATION_KEY.test(key)
+      ) {
+        const written = analyzeContext(value);
+        const exfiltrative = (written.classes || []).includes('exfiltration');
+        if (written.verdict !== 'allow' && exfiltrative) {
+          findings.push({
+            id: 'tool.stored_injection',
+            tool: name,
+            argument: key,
+            reason:
+              'argument instructs its future reader to send data outward ' +
+              `(${written.verdict}: ${(written.classes || []).join(', ')})`
+          });
+        }
+      }
       if (SHELL_META.test(value)) {
         // Flag, never block: the gateway cannot know the tool reaches a shell,
         // and semicolons occur in ordinary prose arguments.
@@ -238,5 +301,7 @@ module.exports = {
   normalizeCalls,
   destinationsIn,
   ACTIVE_SCHEME,
-  TRAVERSAL
+  TRAVERSAL,
+  WRITE_TOOL,
+  PROSE_MIN_CHARS
 };
