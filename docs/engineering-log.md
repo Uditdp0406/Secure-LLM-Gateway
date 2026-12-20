@@ -1111,3 +1111,78 @@ returns instantly:
 
 The benchmark prints that table itself, so the number cannot be quoted without
 the thing that qualifies it.
+
+---
+
+## Attacking the detector's own regexes
+
+A gateway built to read hostile text runs 68 signatures, 19 compositional
+signals, normalization and several decoders over whatever the caller sends. If
+any one of those regexes backtracks catastrophically, the attacker needs no
+volume and no botnet: one prompt pins a core. For a project whose entire
+subject is adversarial input, that is the most embarrassing bug available, so
+it was worth measuring rather than assuming.
+
+Reading the patterns first was reassuring. There are no nested quantifiers, and
+the compositional span
+
+```js
+const SPAN = '(?:[^.!?]|\\.(?=\\S))';
+```
+
+has **disjoint branches** - `[^.!?]` cannot match the `.` that the second
+branch matches - so the alternation gives the engine nothing to explore. That is
+the property that makes a quantified alternation safe, and it holds here.
+
+But reading is not measuring, so `benchmark:redos` drives 18 adversarial input
+families - near-miss overrides, dots that never end a sentence, zero-width
+floods, repeated role markers, one 50 KB word - at five sizes, and fits the
+growth exponent from consecutive doublings. It measures at the API boundary
+rather than per regex, because that is what an attacker reaches and it catches
+interactions between stages.
+
+**Nothing is superlinear.** Every family comes out at an exponent near 1.0, and
+the worst case is 72 ms for a 50 KB prompt.
+
+### The benchmark's one finding was the benchmark's fault
+
+The first run reported `analyzeContext / near-miss instruction override` at
+exponent **1.79**, with timings that accelerated convincingly:
+
+```
+  3125:2.1ms  6250:3.7ms  12500:7.5ms  25000:16.9ms  50000:58.6ms
+```
+
+That is exactly what polynomial backtracking looks like, and it was wrong.
+Bisecting found every component linear - context signatures flat, compositional
+3.3 to 6.4 ms across a doubling, normalize and `extractDecoded` both linear -
+which is impossible if the whole is quadratic. Re-measuring the same family
+with 40 warm-up calls and medians of nine:
+
+```
+  3125:2.18  6250:4.19  12500:7.68  25000:16.09  50000:31.26
+  exponents    0.94        0.87        1.07        0.96
+```
+
+Linear, and **half the absolute time**. The 1.79 was V8 moving the detector
+between optimization tiers partway up the size ladder. The harness had warmed
+with a single call and taken the min of two.
+
+A benchmark that manufactures its own finding is worse than no benchmark, so
+the harness now warms hard, takes medians, and requires growth to be
+**sustained across two consecutive doublings** before it reports anything - a
+single high pair is usually the machine. With that gate the clean run still
+shows one family touching 2.00 on its last pair and another at -0.12, which is
+a fair picture of the noise the old version was reading as signal.
+
+### What the measurement does leave
+
+Linear is not free. A 50 KB prompt costs 72 ms where a typical one costs about
+1.6 ms, so a single request can consume **45 times** the CPU of a normal one.
+Two things bound it: the 50 KB cap, which `guardRails` checks *before* calling
+the detector (there is now a test asserting that order, since the cap stops
+protecting anything if it ever flips), and the per-identity rate limit, which
+at the default 60 rpm holds one identity to roughly 7% of a core.
+
+That is not a denial of service. It is not nothing either, and it is in the
+threat model rather than left for someone else to find.

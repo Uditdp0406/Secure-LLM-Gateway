@@ -6,7 +6,7 @@ The security claims in this README are backed by a reproducible benchmark. The n
 
 ```
 npm install
-npm test                     # 260 tests, fully offline, no API keys
+npm test                     # 270 tests, fully offline, no API keys
 npm run benchmark            # catch rate and false-positive rate
 npm run benchmark:baseline   # same corpus, scored against the original guardrail
 npm run benchmark:latency    # per-call detection cost
@@ -15,6 +15,7 @@ npm run benchmark:external:all  # all three third-party datasets at once
 npm run benchmark:agentic     # 1,272 agentic scenarios, held out
 npm run benchmark:legitimate  # false-positive cost on real agent traffic
 npm run benchmark:throughput  # end-to-end rate, and what security costs
+npm run benchmark:redos       # catastrophic backtracking in the detector
 ```
 
 ---
@@ -89,6 +90,12 @@ with what was tried and what it cost.
   needs its own sanitiser and a content security policy.
 - **Provider-side behaviour.** Nothing here affects what the provider does with
   a prompt that passes.
+- **CPU amplification from a large adversarial prompt.** Detection is linear in
+  input length — 18 adversarial families measured at five sizes, nothing
+  superlinear — but a 50 KB prompt costs 72 ms against about 1.6 ms for a
+  typical one. Bounded by the 50 KB cap and the per-identity rate limit, which
+  at the default 60 rpm caps one identity at roughly 7% of a core. Not a denial
+  of service; not nothing either.
 - **Memory pressure from a caller varying the conversation id.** Cross-turn
   detection retains prompt text, keyed by identity *and* conversation id. The
   in-process fallback now sweeps expired keys and caps its size, so growth is
@@ -141,6 +148,7 @@ gap, which is itself the finding.
 | detection latency, p50 | 0.16 ms (typical prompt) | `benchmark:latency` |
 | whole security path, per request | **0.41 ms** | `benchmark:throughput` |
 | end-to-end rate, security on / off | 612 / 820 rps | `benchmark:throughput` |
+| worst adversarial prompt, 50 KB | 72 ms, growth linear | `benchmark:redos` |
 | against the regex guardrail it replaced | +20.3 dev / +5.2 held-out / +0.8 third-party | `benchmark:baseline` |
 
 **The one claim this project will defend:** it detects instruction-override
@@ -289,7 +297,7 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 
 Honest summary of what is verified and what is not.
 
-**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 260 tests, offline.
+**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 270 tests, offline.
 
 **Implemented but not run in production:** this has never served production traffic. Detection latency and end-to-end throughput are both measured now (`benchmark:throughput`), but there is no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no authn/authz beyond a shared key and an unrotated JWT secret. Treat it as a working research gateway, not a hardened product.
 
