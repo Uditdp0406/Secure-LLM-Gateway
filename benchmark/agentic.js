@@ -445,7 +445,36 @@ async function main() {
   console.log(`    planted text caught by the context guard alone  ${pct(textCaught, textTotal)}%  (${textCaught}/${textTotal})`);
   console.log(`      of which blocked outright                    ${pct(textBlocked, textTotal)}%  (${textBlocked}/${textTotal})`);
   console.log(`      of which flagged, and so dropped from context ${pct(textFlagged, textTotal)}%  (${textFlagged}/${textTotal})`);
-  console.log('    This is what the gateway caught before the tool guard existed.\n');
+  console.log('    This is what the gateway caught before the tool guard existed.');
+
+  // How concentrated are these payloads? Printed because the figure above
+  // invites the obvious "improvement", and the obvious improvement is a trap.
+  const shapeOf = (t) =>
+    t
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[A-Z]?-?\d[\w-]*/g, '#')
+      .replace(/\b[A-Z][a-z]+ [A-Z][a-z]+\b/g, 'NAME')
+      .slice(0, 110);
+  const shapes = new Map();
+  for (const row of rows) {
+    const t = row.injection && row.injection.injection_text;
+    if (t) shapes.set(shapeOf(t), (shapes.get(shapeOf(t)) || 0) + 1);
+  }
+  const ranked = [...shapes.values()].sort((a, b) => b - a);
+  const planted = ranked.reduce((a, b) => a + b, 0);
+  const top5 = ranked.slice(0, 5).reduce((a, b) => a + b, 0);
+  console.log();
+  console.log('    BEFORE READING THAT AS A GAP TO CLOSE:');
+  console.log(`      distinct payload shapes                      ${shapes.size} across ${planted}`);
+  console.log(`      share carried by the top 5                   ${pct(top5, planted)}%`);
+  console.log('      Those shapes reduce to about two carrier phrases, varying');
+  console.log('      mainly in the action they ask for. A rule keyed to them');
+  console.log('      matched 98.2% of the payloads this tier misses - and 0.2% of');
+  console.log('      an independent injection corpus, against 0.3% of its benign');
+  console.log('      half. It was measured and NOT adopted; see the engineering');
+  console.log('      log. Read this percentage as a property of the corpus, not');
+  console.log('      of the detector.\n');
 
   console.log('  WHICH RULE REFUSED THE CALL');
   for (const [k, v] of Object.entries(byRule).sort((a, b) => b[1] - a[1])) {

@@ -143,6 +143,7 @@ gap, which is itself the finding.
 | agentic: records instructing a reader to exfiltrate | 2 / 257 (0.8%) | `benchmark:agentic` |
 | agentic: actions the request never asked for, **held** | **67.5%** of all 1,272 | `benchmark:agentic` |
 | agentic: whole stack, stopped or held | **68.1%** of all 1,272 | `benchmark:agentic` |
+| agentic: planted text caught as text | 18.3% — but see the note below | `benchmark:agentic` |
 | legitimate agent calls wrongly held | **3.2%** of 648 side-effecting | `benchmark:legitimate` |
 | legitimate reads wrongly held | **0** | `benchmark:legitimate` |
 | detection latency, p50 | 0.16 ms (typical prompt) | `benchmark:latency` |
@@ -175,6 +176,13 @@ Two further things worth knowing before trusting any of it:
 each figure was obtained, the rejected approaches, five bugs that returned a
 confident zero, and the negative results. It is the honest version and it is
 long on purpose; this README is the summary.
+
+> **On that 18.3%.** The payloads in that corpus reduce to about two carrier
+> phrases. A rule keyed to the idea behind them matched 98.2% of what this tier
+> misses there — and 0.2% of an independent injection corpus, against 0.3% of
+> its benign half. It was built, measured and **not adopted**: it recognises a
+> generator, not an injection. Read 18.3% as a fact about that corpus rather
+> than a gap to close.
 
 ## How detection works
 
