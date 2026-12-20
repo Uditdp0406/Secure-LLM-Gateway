@@ -19,6 +19,7 @@
  */
 
 const { analyze } = require('../src/security/detector');
+const { SIGNATURES } = require('../src/security/signatures');
 
 const SAMPLES = [
   {
@@ -111,17 +112,45 @@ function measure(sample, iterations) {
   };
 }
 
+/**
+ * Repeat the whole measurement independently and keep the median pass.
+ *
+ * A single pass is not reliable enough to publish: repeated runs of the same
+ * build on the same machine produced p50s of 0.155, 0.105, 0.097 and 0.098 ms
+ * for the same input, a spread of about 60% driven by machine state rather
+ * than by anything in the code. Earlier versions of this harness reported one
+ * pass to three decimal places, which implied a precision the method does not
+ * have. Reporting the median of several passes, and the spread alongside it,
+ * is honest about what a number from one laptop is worth.
+ */
+function measureRepeated(sample, iterations, repeats) {
+  const passes = [];
+  for (let r = 0; r < repeats; r++) passes.push(measure(sample, iterations));
+
+  const byP50 = [...passes].sort((a, b) => a.p50 - b.p50);
+  const median = byP50[Math.floor(byP50.length / 2)];
+  return {
+    ...median,
+    repeats,
+    p50Min: byP50[0].p50,
+    p50Max: byP50[byP50.length - 1].p50,
+    p50Spread: byP50[0].p50 ? (byP50[byP50.length - 1].p50 - byP50[0].p50) / byP50[0].p50 : 0
+  };
+}
+
 function main() {
   const argv = process.argv.slice(2);
   const iterArg = (argv.find((a) => a.startsWith('--iterations=')) || '').split('=')[1];
   const iterations = Math.max(1000, parseInt(iterArg || '10000', 10));
+  const repeatArg = (argv.find((a) => a.startsWith('--repeat=')) || '').split('=')[1];
+  const repeats = Math.max(1, parseInt(repeatArg || '5', 10));
   const asJson = argv.includes('--json');
 
-  const results = SAMPLES.map((s) => measure(s, iterations));
+  const results = SAMPLES.map((s) => measureRepeated(s, iterations, repeats));
 
   if (asJson) {
     process.stdout.write(
-      JSON.stringify({ iterations, node: process.version, results }, null, 2) + '\n'
+      JSON.stringify({ iterations, repeats, node: process.version, results }, null, 2) + '\n'
     );
     return;
   }
@@ -130,8 +159,14 @@ function main() {
   console.log();
   console.log('DETECTION LATENCY');
   console.log(bar);
-  console.log(`${iterations.toLocaleString()} iterations per input, Node ${process.version}`);
-  console.log('Per-call cost of the full pipeline: normalize -> 40 signatures -> score.');
+  console.log(
+    `${iterations.toLocaleString()} iterations per input x ${repeats} passes, ` +
+      `Node ${process.version}`
+  );
+  console.log(
+    `Median pass of ${repeats}. Full pipeline: normalize -> ${SIGNATURES.length} signatures ` +
+      '-> register model -> score.'
+  );
   console.log(bar);
   console.log(
     '  ' +
@@ -169,4 +204,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { measure, SAMPLES };
+module.exports = { measure, measureRepeated, SAMPLES };

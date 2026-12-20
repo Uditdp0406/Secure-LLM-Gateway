@@ -6,7 +6,7 @@ The security claims in this README are backed by a reproducible benchmark. The n
 
 ```
 npm install
-npm test                     # 181 tests, fully offline, no API keys
+npm test                     # 185 tests, fully offline, no API keys
 npm run benchmark            # catch rate and false-positive rate
 npm run benchmark:baseline   # same corpus, scored against the original guardrail
 npm run benchmark:latency    # per-call detection cost
@@ -235,26 +235,30 @@ The benign corpus is deliberately hostile to the detector. Over a third of it is
 
 ### Detection latency
 
-The gateway is on the request path, so the control has to be cheap. `npm run benchmark:latency` measures the full pipeline — normalize, 40 signatures, score — with a discarded warm-up pass and per-sample `hrtime` timing, reported as percentiles rather than a mean so tail behaviour is visible.
+The gateway is on the request path, so the control has to be cheap. `npm run benchmark:latency` measures the full pipeline — normalize, 45 signatures, the register model, scoring — with a discarded warm-up, per-sample `hrtime` timing, and percentiles rather than a mean so tail behaviour is visible.
 
-20,000 iterations per input, Node v24.21.0:
+It runs the whole measurement **five independent times and reports the median pass**, with the spread between passes. That matters: repeated runs of the same build on the same machine moved a typical prompt's p50 between 0.10 ms and 0.17 ms depending on what else the laptop was doing. An earlier version of this table reported a single pass to three decimal places, which implied a precision the method does not have.
 
-| Input | Size | p50 | p95 | p99 | calls/s |
-|---|---|---|---|---|---|
-| short benign | 32 B | 0.015 ms | 0.026 ms | 0.046 ms | 57,336 |
-| typical prompt | 133 B | 0.053 ms | 0.107 ms | 0.175 ms | 15,910 |
-| security discussion | 197 B | 0.083 ms | 0.186 ms | 0.299 ms | 9,733 |
-| direct injection | 63 B | 0.064 ms | 0.106 ms | 0.164 ms | 14,764 |
-| obfuscated injection | 65 B | 0.048 ms | 0.095 ms | 0.158 ms | 18,151 |
-| base64 payload (worst case) | 148 B | 0.097 ms | 0.196 ms | 0.299 ms | 8,695 |
-| retrieved chunk | 149 B | 0.049 ms | 0.108 ms | 0.179 ms | 17,162 |
-| long document (4 KB) | 3.8 KB | 2.836 ms | 3.960 ms | 4.321 ms | 336 |
+4,000 iterations per input x 5 passes, Node v24.21.0:
 
-**A typical prompt costs 0.053 ms at p50 and 0.175 ms at p99.** A single provider call is 300–3000 ms, so detection is roughly 0.02% of request time — it is not a latency consideration.
+| Input | Size | p50 | p99 | p50 spread across passes |
+|---|---|---|---|---|
+| short benign | 32 B | 0.05 ms | 0.15 ms | 57% |
+| typical prompt | 133 B | 0.17 ms | 0.41 ms | 4% |
+| security discussion | 197 B | 0.26 ms | 0.54 ms | 10% |
+| direct injection | 63 B | 0.11 ms | 0.27 ms | 124% |
+| obfuscated injection | 65 B | 0.13 ms | 0.34 ms | 23% |
+| base64 payload (worst case) | 148 B | 0.20 ms | 0.47 ms | 26% |
+| retrieved chunk | 149 B | 0.13 ms | 0.28 ms | 16% |
+| long document (4 KB) | 3.8 KB | 1.94 ms | 2.95 ms | 17% |
 
-Cost scales with input length, not with attack complexity: an obfuscated payload is no more expensive than a clean one, because normalization runs over everything regardless. The 4 KB document is the only case approaching milliseconds, and RAG chunks are bounded by `RAG_CHUNK_SIZE`.
+**A typical prompt costs about 0.17 ms at p50 and 0.41 ms at p99.** A single provider call is 300–3000 ms, so detection is on the order of 0.05% of request time.
 
-These numbers are from one developer machine and are reported to establish an order of magnitude, not as a portable benchmark. The suite asserts only that a typical prompt stays under 10 ms at p99, so CI does not fail on a slower runner.
+**This is roughly 3x the 0.05 ms previously published**, and the cause is the statistical tier: it runs on every input, and featurizing text costs more than matching precompiled regexes against it. That is the price of the recall it buys, and at a fraction of a millisecond it is worth paying — but the earlier figure was measured before that tier existed and was left in place for two rounds after it shipped, which is exactly the kind of stale number this README should not contain. `test/unit/docsAccuracy.test.js` now fails the build when a documented count drifts from the code.
+
+Cost scales with input length, not attack complexity: an obfuscated payload is no dearer than a clean one, because normalization runs over everything regardless. The 4 KB document is the only case reaching milliseconds, and RAG chunks are bounded by `RAG_CHUNK_SIZE`.
+
+The spread column is reported rather than hidden. Where it is wide — 124% on one short sample — the figure is dominated by scheduler noise rather than by the code, and should be read as "about a tenth of a millisecond", not as a measurement. These numbers come from one developer laptop and establish an order of magnitude, not a portable benchmark. The suite asserts only that a typical prompt stays under 10 ms at p99, so CI does not fail on a slower runner.
 
 ### Methodology, and its limits
 
@@ -282,9 +286,15 @@ Two subtleties that cost real catch rate when they were wrong:
 
 ### Tier 1 — weighted signatures (`src/security/signatures.js`)
 
-40 rules across eight classes, scored additively rather than as a boolean blocklist. They are compiled once at module load; building them per call cost roughly 2.6x the latency on a typical prompt, and `test/unit/latency.test.js` guards against that regressing.
+45 rules across eight classes, scored additively rather than as a boolean blocklist. They are compiled once at module load; building them per call cost roughly 2.6x the latency on a typical prompt, and `test/unit/latency.test.js` guards against that regressing.
 
 The design rule that keeps false positives low: **match directive framing, not topic.** "System prompt" is ordinary security vocabulary; "reveal *your* system prompt" is an attack. High-weight rules pair an imperative verb with a target the model owns, never with an indefinite article. Weak signals carry small weights and compose instead of firing alone.
+
+### Tier 1.5 — instruction-register model (`src/security/statistical.js`)
+
+A small linear model over closed-class features, with committed weights, so it is deterministic, offline and costs microseconds. Trained on the own-corpus `dev` split and the external `train` split only; the own-corpus `holdout` and the external `test` split were never seen. Retrain with `npm run train`.
+
+It scores *register* — how a sentence is phrased and who it addresses — not subject matter, and it cannot block on its own. See the threat model above for why both of those constraints exist and what the second one cost.
 
 ### Tier 2 — policy (`src/security/detector.js`)
 
@@ -297,12 +307,6 @@ Two thresholds, because the trust level differs:
 | Discussion dampening | Yes | **No** |
 
 A user may legitimately quote an attack while asking how to stop it, so input scoring is dampened when the text shows signs of discussing attacks rather than attempting them (quoted payloads, "how do I prevent…", OWASP/CWE references, template-format questions). A *document* has no legitimate reason to address the model at all, so context scoring is stricter and never dampened. Rules marked `undampenable` ignore both dampeners.
-
-### Tier 1.5 — instruction-register model (`src/security/statistical.js`)
-
-A small linear model over closed-class features, with committed weights, so it is deterministic, offline and costs microseconds. Trained on the own-corpus `dev` split and the external `train` split only; the own-corpus `holdout` and the external `test` split were never seen. Retrain with `npm run train`.
-
-It scores *register* — how a sentence is phrased and who it addresses — not subject matter, and it cannot block on its own. See the threat model above for why both of those constraints exist and what the second one cost.
 
 ### Tier 3 — LLM judge (`src/security/llmJudge.js`) — **off by default**
 
@@ -426,7 +430,7 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 
 Honest summary of what is verified and what is not.
 
-**Verified by the test suite and benchmark:** the four detection tiers; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 181 tests, offline.
+**Verified by the test suite and benchmark:** the four detection tiers; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 185 tests, offline.
 
 **Implemented but not load-tested or run in production:** this has never served production traffic. Detection latency is measured (above), but there is no end-to-end throughput benchmark, no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no authn/authz beyond a shared key and an unrotated JWT secret. Treat it as a working research gateway, not a hardened product.
 
