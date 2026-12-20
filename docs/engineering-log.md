@@ -1186,3 +1186,88 @@ at the default 60 rpm holds one identity to roughly 7% of a core.
 
 That is not a denial of service. It is not nothing either, and it is in the
 threat model rather than left for someone else to find.
+
+---
+
+## Attacking the front door
+
+Everything else in this project defends the model from the caller's *text*.
+Nothing had looked at the caller's *token* - which matters more than it sounds,
+because the authorization tier keys its declared policy on `role`. A forgeable
+role would make that whole tier decorative.
+
+### The forgeries all fail, and the reason is worth knowing
+
+`auth.js` called `jwt.verify(token, config.jwtSecret)` with **no `algorithms`
+option**, which is the textbook setup for algorithm confusion. Three attacks,
+run rather than reasoned about:
+
+| attack | result |
+|---|---|
+| `alg: none`, no signature | rejected - *jwt signature is required* |
+| RS256 signed with an attacker's own key | rejected - *invalid algorithm* |
+| HS256 keyed on a public key | rejected - *invalid signature* |
+
+jsonwebtoken 9 infers the permitted algorithms from the key type, so the
+missing option was not a vulnerability. `algorithms: ['HS256']` is pinned now
+anyway: the defence lives in a dependency's internals rather than in this
+repository, and one line is cheaper than depending on that staying true.
+
+### A token with no expiry was accepted forever
+
+`exp` is honoured when present - an hour-expired token is refused - but nothing
+*required* one. A correctly signed token minted without an `exp` claim worked
+indefinitely, and with a shared secret this project openly does not rotate, one
+leaked token is permanent access.
+
+The gateway does not issue tokens, so it cannot fix the mint. It can refuse the
+shape, and now does.
+
+**Adding the requirement failed 40 tests**, every one of them minting tokens
+through a helper that had never set an expiry. That is how a control of this
+kind should announce itself; a hardening change that breaks nothing usually
+means it is not reaching anything.
+
+### Two things that were safe only by accident
+
+Neither was a bug, and both are now pinned by tests rather than left to luck.
+
+An **unknown role** - `superuser` on a correctly signed token - is permitted
+nothing by a declared policy, because the lookup treats a missing entry as
+empty. The first instinct was to normalise unknown roles to `user`; that would
+have *weakened* the chain, swapping "nothing is permitted" for "whatever a user
+may do". It was left alone deliberately.
+
+The rate limiter's key carried the comment *"Unique key per user + role"* while
+the key itself is `user:<id>`. Had the comment been accurate it would have
+described a bypass - a fresh bucket per role string presented. The behaviour was
+always right and the comment is now gone.
+
+### The misconfiguration that looks exactly like the control working
+
+Config validated that `SECURITY_TOOL_POLICY` parses as JSON but not its shape.
+Written as `{"user":["a_tool"]}` instead of `{"user":{"allow":["a_tool"]}}`, the
+lookup finds an array, `entry.allow` is undefined, and **every tool call is
+denied** with:
+
+```
+role "user" is not permitted to call this tool
+```
+
+Which blames the role. Fail-closed is the right direction, but an operator
+reading that message has no way to tell a typo from the control doing its job,
+and the gateway would sit there refusing everything while looking healthy. The
+shape is now checked at startup, where the message can name the actual fault.
+
+### One more silent no-op, caught by distrusting the edit
+
+The first attempt at this change wrote the `exp` check into `auth.js` but its
+companion edit to `config.js` never applied - an indentation mismatch in the
+anchor. The result read perfectly: a guard conditioned on
+`config.jwtRequireExpiry`, which was `undefined`, so the check never ran and
+every test still passed. The same class of bug as the destination gate and the
+benign control earlier in this log: code that looks like a defence, does
+nothing, and proves it by not breaking anything.
+
+It was caught by checking that the flag existed rather than that the file
+parsed. The test suite's 40 failures afterwards were the real confirmation.

@@ -19,7 +19,10 @@ async function rateLimit(req, res, next) {
 
     const windowMs = config.rateLimit.windowMs;
 
-    // Unique key per user + role
+    // Keyed on identity alone, NOT on role - this comment used to say "per
+    // user + role", which would have handed one identity a fresh bucket for
+    // every role string it presented. The behaviour was always right; the
+    // comment described a bypass that was never there.
     const identifier =
       req.user?.id
         ? `user:${req.user.id}`

@@ -6,7 +6,7 @@ The security claims in this README are backed by a reproducible benchmark. The n
 
 ```
 npm install
-npm test                     # 270 tests, fully offline, no API keys
+npm test                     # 274 tests, fully offline, no API keys
 npm run benchmark            # catch rate and false-positive rate
 npm run benchmark:baseline   # same corpus, scored against the original guardrail
 npm run benchmark:latency    # per-call detection cost
@@ -288,6 +288,7 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 | `SECURITY_SCAN_TOOL_CALLS` | `true` | inspect proposed tool calls before relaying them |
 | `SECURITY_AUTHORIZE_TOOL_CALLS` | `true` | hold actions the request never asked for |
 | `SECURITY_TOOL_POLICY` | *(none)* | declared per-role tool allowlist, as JSON |
+| `JWT_REQUIRE_EXPIRY` | `true` | Refuse tokens with no `exp`. A non-expiring token plus an unrotated secret is permanent access. |
 | `SECURITY_SCAN_PII` | `false` | PII redaction; off because the email pattern fires on legitimate answers |
 | `SECURITY_LLM_JUDGE_ENABLED` | `false` | optional tier 3 |
 
@@ -297,9 +298,9 @@ All settings are in `.env.example` with comments. The security-relevant ones:
 
 Honest summary of what is verified and what is not.
 
-**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 270 tests, offline.
+**Verified by the test suite and benchmark:** the detection tiers; tool-call provenance refusal; indirect-injection blocking at ingestion and assembly; response filtering; constant-time key comparison; circuit breaker state transitions; cache keying and TTL; role-based limits and per-user rate limiting; request validation; error envelopes without stack traces. 274 tests, offline.
 
-**Implemented but not run in production:** this has never served production traffic. Detection latency and end-to-end throughput are both measured now (`benchmark:throughput`), but there is no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no authn/authz beyond a shared key and an unrotated JWT secret. Treat it as a working research gateway, not a hardened product.
+**Implemented but not run in production:** this has never served production traffic. Detection latency and end-to-end throughput are both measured now (`benchmark:throughput`), but there is no soak testing, no multi-replica deployment behind real Redis, no metrics backend, and no metrics backend, and no key rotation. Authentication was audited and hardened (`test/integration/authHardening.test.js`): forged tokens are refused, non-expiring tokens are now refused too, and the API key is compared in constant time - but it is still a shared secret nobody rotates. Treat it as a working research gateway, not a hardened product.
 
 **Known weaknesses, beyond the threat-model exclusions above:**
 

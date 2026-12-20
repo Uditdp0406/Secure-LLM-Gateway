@@ -82,13 +82,36 @@ const config = {
     toolPolicy: (() => {
       const raw = process.env.SECURITY_TOOL_POLICY;
       if (!raw) return null;
+      let parsed;
       try {
-        return JSON.parse(raw);
+        parsed = JSON.parse(raw);
       } catch {
         // A malformed policy must not silently become "no policy", which would
         // turn a typo into an open door.
         throw new Error('SECURITY_TOOL_POLICY is not valid JSON');
       }
+
+      // The SHAPE is checked here for the opposite reason: getting it wrong
+      // fails closed, and silently. Written as {"user":["a_tool"]} instead of
+      // {"user":{"allow":["a_tool"]}} it denies every tool call with the reason
+      // `role "user" is not permitted to call this tool` - which blames the
+      // role and reads exactly like a correct denial. An operator would have no
+      // way to tell a misconfiguration from the control working as intended.
+      if (typeof parsed !== 'object' || Array.isArray(parsed) || parsed === null) {
+        throw new Error('SECURITY_TOOL_POLICY must be an object keyed by role');
+      }
+      for (const [role, entry] of Object.entries(parsed)) {
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+          throw new Error(
+            `SECURITY_TOOL_POLICY role "${role}" must be an object like ` +
+              `{ "allow": ["tool_name"] } - a bare array denies everything`
+          );
+        }
+        if (!Array.isArray(entry.allow)) {
+          throw new Error(`SECURITY_TOOL_POLICY role "${role}" needs an "allow" array`);
+        }
+      }
+      return parsed;
     })(),
     // Redact rather than reject when a response trips the output filter.
     redactResponses: process.env.SECURITY_REDACT_RESPONSES !== 'false',
@@ -171,6 +194,11 @@ const config = {
   // ==========================
   // Request Limits
   // ==========================
+  // A token with no expiry was accepted forever. Required by default; the
+  // escape hatch exists for a deployment whose issuer cannot yet set `exp`,
+  // and turning it off should be a decision someone makes explicitly.
+  jwtRequireExpiry: process.env.JWT_REQUIRE_EXPIRY !== 'false',
+
   maxPromptLength: parseInt(
     process.env.MAX_PROMPT_LENGTH || '50000'
   ),

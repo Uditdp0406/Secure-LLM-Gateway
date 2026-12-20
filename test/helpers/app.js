@@ -24,11 +24,27 @@ const jwt = require('jsonwebtoken');
 const GATEWAY_KEY = process.env.GATEWAY_API_KEY;
 const JWT_SECRET = process.env.JWT_SECRET;
 
-function tokenFor(role = 'user', overrides = {}) {
-  return jwt.sign(
-    { id: overrides.id || `u-${role}`, role, email: `${role}@test.local`, ...overrides },
-    JWT_SECRET
-  );
+/**
+ * Mint a test token.
+ *
+ * These carry an `exp` because the gateway now requires one: a token minted
+ * without an expiry was accepted forever, which with an unrotated shared secret
+ * makes one leaked token permanent access. Adding the requirement failed 40
+ * tests here, all of them minting tokens this way, which is how a control of
+ * this kind should announce itself.
+ *
+ * Pass `{ exp: ... }` to set your own, or `noExpiry` to mint the shape the
+ * gateway is supposed to refuse.
+ */
+function tokenFor(role = 'user', overrides = {}, { noExpiry = false } = {}) {
+  const payload = {
+    id: overrides.id || `u-${role}`,
+    role,
+    email: `${role}@test.local`,
+    ...overrides
+  };
+  if (noExpiry || typeof payload.exp === 'number') return jwt.sign(payload, JWT_SECRET);
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: '1h' });
 }
 
 /** Start the app on an ephemeral port. Returns { url, close }. */
